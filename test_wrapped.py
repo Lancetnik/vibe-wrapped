@@ -21,7 +21,7 @@ class PromptTest(unittest.TestCase):
         readme = Path(wrapped.__file__).with_name('README.md').read_text(encoding='utf-8')
         prompts = re.findall(r'```text\n(.*?)```', readme, re.DOTALL)
         self.assertEqual(len(prompts), 2)
-        url = r'https://raw\.githubusercontent\.com/Lancetnik/codex-wrapped/[a-f0-9]{40}/wrapped\.py'
+        url = r'https://raw\.githubusercontent\.com/Lancetnik/vibe-wrapped/[a-f0-9]{40}/wrapped\.py'
         self.assertRegex(prompts[0], url)
         self.assertEqual(re.findall(url, prompts[0]), re.findall(url, prompts[1]))
         for lang, prompt in [('en', prompts[0]), ('ru', prompts[1])]:
@@ -348,9 +348,20 @@ class WrappedTest(unittest.TestCase):
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
         out = self.root / result.stdout.decode().strip()
-        self.assertEqual({p.stem for p in out.glob('*.png')}, {'wrapped', 'rhythm', 'weekend', 'record'})
+        self.assertEqual({p.stem for p in out.glob('*.png')}, {'wrapped', 'rhythm', 'weekend', 'record', 'credits'})
         self.assertEqual(wrapped.peak_threads([(1, 3, 'a'), (2, 4, 'a'), (2, 4, 'b'), (4, 5, 'c')]), 2)
         self.assertIsNone(wrapped.peak_threads([]))
+
+    def test_only_credits_show_links(self):
+        activity = wrapped.demo(2026)
+        stats = dict(activity.summary(), source='demo')
+        for ru in (True, False):
+            with patch.object(wrapped.Poster, 'text', autospec=True) as draw:
+                for name, _ in wrapped.deck(activity, stats, ru):
+                    labels = [str(call.args[3]).lower() for call in draw.call_args_list]
+                    for address in ('vibe wrapped', 'github.com/lancetnik/vibe-wrapped', 't.me/fastnewsdev'):
+                        self.assertEqual(address in labels, name == 'credits', name)
+                    draw.reset_mock()
 
     def test_badges_and_layout(self):
         for count, hour, day in [(1, 0, 1), (3, 3, 5), (3, 16, 2), (15, 17, 1), (3, 8, 5), (3, 18, 5)]:
@@ -373,16 +384,20 @@ class WrappedTest(unittest.TestCase):
     def test_cli_no_data_and_demo(self):
         empty = self.cli()
         self.assertNotEqual(empty.returncode, 0)
-        self.assertFalse(list(self.root.glob('codex-wrapped-*')))
+        self.assertFalse(list(self.root.glob('vibe-wrapped-*')))
         for lang in ('en', 'ru'):
             with patch.object(wrapped.tempfile, 'mkdtemp', return_value=str(self.root)):
                 out = wrapped.render(wrapped.demo(2026), 'demo', lang == 'ru')
             stats = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
             self.assertEqual(stats['source'], 'demo')
-            self.assertEqual(len(stats['cards']), 10)
+            self.assertEqual(len(stats['cards']), 11)
+            self.assertEqual(stats['cards'][-1], 'credits.png')
             self.assertEqual({p.name for p in out.glob('*.png')}, set(stats['cards']))
             page = (out / 'index.html').read_text(encoding='utf-8')
-            self.assertEqual(page.count('download="'), 10)
+            self.assertEqual(page.count('download="'), 11)
+            self.assertIn('href="https://t.me/fastnewsdev"', page)
+            self.assertIn('href="https://github.com/Lancetnik/vibe-wrapped#', page)
+            self.assertIn('<title>Vibe Wrapped 2026</title>', page)
             self.assertIn(f'lang="{lang}"', page)
             self.assertNotIn('<script', page)
             for png in out.glob('*.png'):

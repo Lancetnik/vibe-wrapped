@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Codex Wrapped: local history to an offline report and a deck of PNGs. Python 3.9+."""
+"""Vibe Wrapped: local history to an offline report and a deck of PNGs. Python 3.9+."""
 
 from __future__ import annotations
 
@@ -949,7 +949,6 @@ def frame(stats, demo_mode):
     if demo_mode:
         p.text(61, 71, 'DEMO', 3, PINK)
     p.text(1020, 64, stats['year'], 5, LIME, 'right')
-    p.text(540, 1260, 'GITHUB.COM/LANCETNIK/CODEX-WRAPPED', 3, '9386bb', 'center')
     return p
 
 
@@ -958,7 +957,7 @@ def badge(s, ru):
         return rus if ru else en
     n = s['messages']
     if s['active_days'] < 3:
-        return phrase('FIRST CONTACT', 'ПЕРВЫЙ КОНТАКТ'), phrase('ACTIVE DAYS', 'ДНЕЙ С CODEX'), s['active_days']
+        return phrase('FIRST CONTACT', 'ПЕРВЫЙ КОНТАКТ'), phrase('ACTIVE DAYS', 'АКТИВНЫХ ДНЕЙ'), s['active_days']
     if s['night_00_06'] / n >= .18:
         return phrase('NIGHT OWL', 'НОЧНОЙ КОДЕР'), phrase('MSGS 00-06H', 'СООБЩЕНИЙ 00-06Ч'), s['night_00_06']
     if s['weekend'] / n >= .35:
@@ -1180,6 +1179,20 @@ def token_card(s, ru):
     return p
 
 
+REPO = 'github.com/Lancetnik/vibe-wrapped'
+CHANNEL = 't.me/fastnewsdev'
+
+
+def credits_card(s, ru):
+    p = frame(s, s['source'] == 'demo')
+    mascot(p, s['year'])
+    p.text(540, 598, 'ПОДГОТОВЛЕНО С' if ru else 'MADE WITH', 6, LILAC, 'center')
+    p.text(540, 704, 'VIBE WRAPPED', 13, LIME, 'center')
+    p.text(540, 933, REPO.upper(), 4, PAPER, 'center')
+    p.text(540, 1050, CHANNEL.upper(), 6, PINK, 'center')
+    return p
+
+
 def deck(a, s, ru):
     def t(en, rus):
         return rus if ru else en
@@ -1220,6 +1233,7 @@ def deck(a, s, ru):
         yield 'phrases', metric_card(s, label, f'{favorite[1]}X', [(k.upper(), f'{v}X') for k, v in rest[:3]], PINK)
     if s['tokens']:
         yield 'tokens', token_card(s, ru)
+    yield 'credits', credits_card(s, ru)
 
 
 def signoff_roast(endings, ru):
@@ -1366,7 +1380,7 @@ def report(s, cards, ru):
     return f'''<!doctype html><html lang="{lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'">
-<title>Codex Wrapped {s['year']}</title><style>
+<title>Vibe Wrapped {s['year']}</title><style>
 *{{box-sizing:border-box}}body{{margin:0 auto;padding:5vw;max-width:1220px;background:#14112d;color:#fff4d8;font:16px/1.5 system-ui}}
 header,small,footer{{color:#b9a5ff}}header{{font:bold 17px monospace}}h1{{font:900 clamp(34px,7vw,85px)/1 system-ui;margin:.6em 0;color:#c0ff58}}
 h2{{margin:2em 0 .65em}}article{{font-size:clamp(18px,2.4vw,27px);border-left:5px solid #ff81b7;padding-left:1em;margin:1.6em 0}}
@@ -1386,7 +1400,7 @@ a{{color:#c0ff58}}footer{{margin-top:42px;font-size:14px}}</style>
 <h2>{t('Messages by month', 'Сообщения по месяцам')}</h2><div class="scroll"><div class="months">{months}</div></div>
 <h2>{t('Choose a card to save', 'Нажми на карточку, чтобы сохранить PNG')}</h2><nav>{gallery}</nav>
 <footer>{notes}<p>{s['source']} · {t('Skipped records or files', 'Пропущено записей или файлов')}: {s['skipped_records_or_files']}</p>
-<a href="https://github.com/Lancetnik/codex-wrapped#{'ru' if ru else 'english'}">github.com/Lancetnik/codex-wrapped</a></footer></html>'''
+<a href="https://{REPO}#{'ru' if ru else 'english'}">{REPO}</a> · <a href="https://{CHANNEL}">{CHANNEL}</a></footer></html>'''
 
 
 def render(a, source, ru):
@@ -1398,7 +1412,7 @@ def render(a, source, ru):
     stats['title'] = badge(stats, ru)[0]
     cards = {name: card.png() for name, card in deck(a, stats, ru)}
     stats['cards'] = [name + '.png' for name in cards]
-    out = Path(tempfile.mkdtemp(prefix=f'codex-wrapped-{a.year}-', dir='.'))
+    out = Path(tempfile.mkdtemp(prefix=f'vibe-wrapped-{a.year}-', dir='.'))
     for name, data in cards.items():
         (out / f'{name}.png').write_bytes(data)
     (out / 'index.html').write_text(report(stats, cards, ru), encoding='utf-8')
