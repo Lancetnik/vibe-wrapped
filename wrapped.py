@@ -1195,19 +1195,18 @@ def deck(a, s, ru):
         (t('DAY STREAK', 'ДНЕЙ ПОДРЯД'), s['longest_streak'])], PINK, ratio)
     yield 'record', record_card(s, ru)
     codex = s['sources'].get('Codex', {'messages': s['messages'], 'chats': s['sessions']})
-    scope = ' / CODEX' if len(s['sources']) > 1 else ''
     if s['subagent_chats']:
-        yield 'agents', metric_card(s, s['subagent_chats'], t('SUBAGENT CHATS', 'СЕССИЙ СУБАГЕНТОВ') + scope, [
+        yield 'agents', metric_card(s, s['subagent_chats'], t('SUBAGENT CHATS', 'СЕССИЙ СУБАГЕНТОВ'), [
             (t('MY CHATS', 'МОИХ ЧАТОВ'), codex['chats']), (t('PROJECTS', 'ПРОЕКТОВ'), codex.get('projects', s['projects'])),
             (t('PARALLEL CHATS', 'ЧАТОВ ПАРАЛЛЕЛЬНО'), s['peak_parallel_chats'])], LILAC)
     if s['tool_calls']:
         calls = s['tool_calls']
         total = sum(calls.values())
-        yield 'tools', metric_card(s, total, t('TOOL OPERATIONS', 'ОПЕРАЦИЙ') + scope, [
+        yield 'tools', metric_card(s, total, t('TOOL OPERATIONS', 'ОПЕРАЦИЙ'), [
             ('CODEX', calls.get('main')), (t('SUBAGENTS', 'СУБАГЕНТЫ'), calls.get('subagent')),
             (t('PER MESSAGE', 'НА СООБЩЕНИЕ'), f"{total/codex['messages']:.1f}")], LIME, calls.get('main', 0)/total)
     if s['main_compactions']:
-        yield 'context', metric_card(s, s['main_compactions'], t('CONTEXT COMPACTIONS', 'СЖАТИЙ КОНТЕКСТА') + scope, [
+        yield 'context', metric_card(s, s['main_compactions'], t('CONTEXT COMPACTIONS', 'СЖАТИЙ КОНТЕКСТА'), [
             (t('MAX IN ONE CHAT', 'МАКСИМУМ В ЧАТЕ'), s['max_compactions_in_chat']),
             (t('MY CHATS', 'МОИХ ЧАТОВ'), codex['chats'])], PINK)
     if s['swearing']:
