@@ -8,12 +8,12 @@ Your year with coding agents in one prompt. Get an **offline HTML report**, **4�
 
 ## English
 
-Paste this into a coding agent with terminal access on your computer. Requires Python 3.9+. The [script](https://github.com/Lancetnik/codex-wrapped/blob/0cfe21453367aa8ba24ae81e740edc09ed5ffdc5/wrapped.py) runs offline. The agent sees aggregate stats, including dictionary matches, in your chat. No project names or raw logs.
+Paste this into a coding agent with terminal access on your computer. Requires Python 3.9+. The [script](https://github.com/Lancetnik/codex-wrapped/blob/3735214401a6c611d320bc44664e542fd4294246/wrapped.py) runs offline. The agent sees aggregate stats, including dictionary matches, in your chat. No project names or raw logs.
 
 ```text
 Make my 2026 Wrapped across coding agents. Download this file into a fresh folder as wrapped_en.py:
-https://raw.githubusercontent.com/Lancetnik/codex-wrapped/0cfe21453367aa8ba24ae81e740edc09ed5ffdc5/wrapped.py
-Verify SHA-256: b0e1d830477342c3fe8ab24e8264b9199045fb580ca0db677e18abf0565ec5d1
+https://raw.githubusercontent.com/Lancetnik/codex-wrapped/3735214401a6c611d320bc44664e542fd4294246/wrapped.py
+Verify SHA-256: 29adad1c1b6069bce211333e2f7d16eb9053cde451a15db40d67f57afccdadf4
 Stop if verification fails. Run locally (Windows: py -3 instead of python3):
 python3 -I -S wrapped_en.py
 Only the script may access local agent histories, including to count projects, short phrases and messages with swearing. Don't open logs, install packages, upload files or publish anything. If blocked or no data, stop and explain.
@@ -23,12 +23,12 @@ End with https://github.com/Lancetnik/codex-wrapped#english
 
 ## RU
 
-Вставь промпт в агента с доступом к терминалу на своём компьютере. Нужен Python 3.9+. [Скрипт](https://github.com/Lancetnik/codex-wrapped/blob/0cfe21453367aa8ba24ae81e740edc09ed5ffdc5/wrapped.py) работает локально. В диалог с моделью попадут агрегаты, включая частоты фраз из короткого словаря. Названия проектов и переписка в отчёт не попадают.
+Вставь промпт в агента с доступом к терминалу на своём компьютере. Нужен Python 3.9+. [Скрипт](https://github.com/Lancetnik/codex-wrapped/blob/3735214401a6c611d320bc44664e542fd4294246/wrapped.py) работает локально. В диалог с моделью попадут агрегаты, включая частоты фраз из короткого словаря. Названия проектов и переписка в отчёт не попадают.
 
 ```text
 Подведи мои итоги 2026 года с ИИ-агентами. Скачай в новую папку один файл под именем wrapped_ru.py:
-https://raw.githubusercontent.com/Lancetnik/codex-wrapped/0cfe21453367aa8ba24ae81e740edc09ed5ffdc5/wrapped.py
-Проверь SHA-256: b0e1d830477342c3fe8ab24e8264b9199045fb580ca0db677e18abf0565ec5d1
+https://raw.githubusercontent.com/Lancetnik/codex-wrapped/3735214401a6c611d320bc44664e542fd4294246/wrapped.py
+Проверь SHA-256: 29adad1c1b6069bce211333e2f7d16eb9053cde451a15db40d67f57afccdadf4
 Если проверка не прошла, остановись. Запусти локально (на Windows вместо python3 — py -3):
 python3 -I -S wrapped_ru.py
 Только скрипт может читать локальную историю агентов, в том числе для подсчёта проектов, коротких фраз и сообщений с матом. Сам не открывай логи, ничего не устанавливай, не выгружай и не публикуй. Если нет доступа или данных, остановись и объясни причину.
@@ -50,7 +50,7 @@ The script checks known local stores, not your whole disk. It supports **Codex**
 - **Tools, parallelism, subagents and compactions** cover Codex only. Operations include attempts and waits. Parallelism uses overlapping completed turns, not hours worked.
 - **Tokens** use unique Codex `token_usage_record` responses and available Pi usage, including linked BB Pi sessions. Cached input and reasoning are subsets, not extra tokens. **API equivalent** estimates what recorded tokens with known rates would cost at [OpenAI Standard text prices](https://developers.openai.com/api/docs/pricing) as of 2026-12-27. It accounts for cached input and applicable long-context rates per response. Not a bill or subscription cost. Unknown model names are grouped as `other`.
 
-For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/codex-wrapped/0cfe21453367aa8ba24ae81e740edc09ed5ffdc5/wrapped.py) as `wrapped_en.py` or `wrapped_ru.py` in a private writable folder and run the corresponding Python line above. Each run creates a new `codex-wrapped-2026-*` folder:
+For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/codex-wrapped/3735214401a6c611d320bc44664e542fd4294246/wrapped.py) as `wrapped_en.py` or `wrapped_ru.py` in a private writable folder and run the corresponding Python line above. Each run creates a new `codex-wrapped-2026-*` folder:
 
 - **`index.html`** — self-contained report, one-liner, charts and embedded gallery. The personalized roast is written in chat only.
 - **1080 × 1350 PNGs** — pick the cards you want to share.
