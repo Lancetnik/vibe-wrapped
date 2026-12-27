@@ -1216,7 +1216,7 @@ def credits_card(s, ru):
 
 def deck(a, s, ru):
     for name, card in _cards(a, s, ru):
-        if name != 'credits':
+        if name in ('phrases', 'tools'):
             title = card_title(name, ru)
             size = min(10, 800 // (6 * len(title) - 1))
             card.text(60, 82 - size * 7 // 2, title, size)

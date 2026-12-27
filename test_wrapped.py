@@ -375,8 +375,8 @@ class WrappedTest(unittest.TestCase):
             with patch.object(wrapped.Poster, 'text', autospec=True) as draw:
                 for name, _ in wrapped.deck(activity, stats, ru):
                     labels = [str(call.args[3]).lower() for call in draw.call_args_list]
-                    if name != 'credits':
-                        self.assertIn(wrapped.card_title(name, ru).lower(), labels)
+                    self.assertEqual(wrapped.card_title(name, ru).lower() in labels,
+                                     name in ('phrases', 'tools'), name)
                     for address in ('vibe wrapped', 'github.com/lancetnik/vibe-wrapped', 't.me/fastnewsdev'):
                         self.assertEqual(address in labels, name == 'credits', name)
                     draw.reset_mock()
@@ -413,7 +413,9 @@ class WrappedTest(unittest.TestCase):
             self.assertEqual({p.name for p in out.glob('*.png')}, set(stats['cards']))
             page = (out / 'index.html').read_text(encoding='utf-8')
             self.assertEqual(page.count('download="'), 11)
-            self.assertIn('alt="ЧАСТЫЕ РЕПЛИКИ"' if lang == 'ru' else 'alt="TOP SHORT MESSAGES"', page)
+            for filename in stats['cards']:
+                title = wrapped.card_title(Path(filename).stem, lang == 'ru')
+                self.assertIn(f'alt="{title}"', page)
             self.assertIn('Сообщения «ok»' if lang == 'ru' else 'Messages: “ok”', page)
             self.assertIn('href="https://t.me/fastnewsdev"', page)
             self.assertIn('href="https://github.com/Lancetnik/vibe-wrapped#', page)
