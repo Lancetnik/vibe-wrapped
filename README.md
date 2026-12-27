@@ -8,7 +8,7 @@ Your year with coding agents in one prompt. Get an **offline HTML report**, **4�
 
 ## English
 
-Paste this into a coding agent with terminal access on your computer. Requires Python 3.9+. The [script](https://github.com/Lancetnik/codex-wrapped/blob/fe6cfad4798203bf8a969fd2ba26bacc57362f62/wrapped.py) runs offline. The agent sees aggregate stats, including dictionary matches, in your chat. The [roast](https://t.me/pymineral/624) uses strong language and can draw on context the agent already has. No project names or raw logs are exported by the script.
+Paste this into a coding agent with terminal access on your computer. Requires Python 3.9+. The [script](https://github.com/Lancetnik/codex-wrapped/blob/fe6cfad4798203bf8a969fd2ba26bacc57362f62/wrapped.py) runs offline. The agent sees aggregate stats, including dictionary matches, in your chat. The roast is friendly, profanity-free and can draw on context the agent already has. No project names or raw logs are exported by the script.
 
 ```text
 Make my 2026 Wrapped across coding agents. Download this file into a fresh folder as wrapped_en.py:
@@ -19,15 +19,15 @@ python3 -I -S wrapped_en.py
 Only the script may access local agent histories, including to count projects, short phrases and messages with swearing. Don't open logs, install packages, upload files or publish anything. If blocked or no data, stop and explain.
 Link index.html and the PNGs. Read only summary.json for the stats. Give the observed dates, messages, sessions and projects found, noting incomplete coverage. Include tokens and the estimated API equivalent when available, not as actual spending. Pick up to five surprising facts.
 
-Based on everything you know about me, roast me and don’t hold back. Use everyday English, slang and plenty of swearing.
-Give me a full stand-up bit from the perspective of the AI that had to work with me all year. What do I keep doing that I probably don’t notice? Do an impression of me in a little sketch. Take it to a ridiculous extreme, then bring the opening joke back and give me a painfully accurate job title.
+Based on everything you know about me, give me a good-natured roast. Make me laugh in recognition, like a friend who knows my quirks. No profanity (even censored), insults or put-downs.
+Write a stand-up bit from the perspective of my AI teammate. What do I keep doing that I probably don’t notice? Do an affectionate impression of me in a little sketch. Take my logic to a ridiculous extreme, then bring the opening joke back and give me a funny job title that fits me perfectly.
 Use a few telling numbers from summary.json, including roast_material, as ammunition, not a checklist. If we’ve just met, let the numbers do the talking. Cut any joke that could be about any developer. Exaggerate for comedy, not for the stats. Use only the context you already have and the summary. Don’t look anything else up, invent memories, quote private chats or reveal names, projects or personal details.
 End with https://github.com/Lancetnik/codex-wrapped#english
 ```
 
 ## RU
 
-Вставь промпт в агента с доступом к терминалу на своём компьютере. Нужен Python 3.9+. [Скрипт](https://github.com/Lancetnik/codex-wrapped/blob/fe6cfad4798203bf8a969fd2ba26bacc57362f62/wrapped.py) работает локально. В диалог с моделью попадут агрегаты, включая частоты фраз из короткого словаря. [Прожарка](https://t.me/pymineral/624) — с матом. Агент может использовать и то, что уже знает о тебе. Названия проектов и переписка в отчёт не попадают.
+Вставь промпт в агента с доступом к терминалу на своём компьютере. Нужен Python 3.9+. [Скрипт](https://github.com/Lancetnik/codex-wrapped/blob/fe6cfad4798203bf8a969fd2ba26bacc57362f62/wrapped.py) работает локально. В диалог с моделью попадут агрегаты, включая частоты фраз из короткого словаря. Прожарка — по-доброму и без мата. Агент может использовать и то, что уже знает о тебе. Названия проектов и переписка в отчёт не попадают.
 
 ```text
 Подведи мои итоги 2026 года с ИИ-агентами. Скачай в новую папку один файл под именем wrapped_ru.py:
@@ -38,8 +38,8 @@ python3 -I -S wrapped_ru.py
 Только скрипт может читать локальную историю агентов, в том числе для подсчёта проектов, коротких фраз и сообщений с матом. Сам не открывай логи, ничего не устанавливай, не выгружай и не публикуй. Если нет доступа или данных, остановись и объясни причину.
 Дай ссылки на index.html и PNG. Статистику бери только из summary.json. Назови период, число сообщений, сессий и найденных проектов. Если проект известен не для всех сессий, укажи для скольких. Если есть данные, покажи токены и их эквивалент по API, не выдавая его за расходы. Выбери до пяти неожиданных фактов.
 
-Основываясь на всём, что ты знаешь обо мне, прожарь меня и не сдерживайся. Пиши на живом русском, со сленгом и побольше русского мата.
-Выдай целый стендап от лица ИИ, которому весь год приходилось со мной работать. Что я постоянно делаю, но сам за собой не замечаю? Передразни меня. Разыграй сценку, доведи мою логику до абсурда, а в финале вернись к первой шутке и придумай мне до обидного точное название должности.
+Основываясь на всём, что ты знаешь обо мне, прожарь меня по-доброму. Шути как близкий друг, который знает мои привычки. Хочу смеяться, потому что узнаю себя. Без мата, даже запиканного, без оскорблений и унижения.
+Напиши стендап от лица моего напарника-ИИ. Что я постоянно делаю, но сам за собой не замечаю? С улыбкой спародируй меня в короткой сценке, доведи мою логику до абсурда, а в финале вернись к первой шутке и придумай мне смешную должность, которая подходит именно мне.
 Вплети в шутки пару убойных цифр из summary.json, загляни в roast_material. Не пересказывай отчёт. Если мы только познакомились, пусть меня выдают сами цифры. Всё, что можно сказать про любого разработчика, выкини. Утрируй повадки, не факты. Используй только уже доступный контекст и сводку. Не ищи ничего дополнительно, не придумывай воспоминаний, не цитируй личную переписку и не раскрывай имена, проекты или личные подробности.
 В конце: повторить — https://github.com/Lancetnik/codex-wrapped#ru · автор — https://t.me/fastnewsdev
 ```
