@@ -1,6 +1,8 @@
 # Vibe Wrapped 2026
 
-[Copy the prompt](#english) · [Скопировать промпт](#ru) · [How it works](#how-it-works) · [Telegram: @fastnewsdev](https://t.me/fastnewsdev)
+Vibe Wrapped создал **Никита Пастухов**, автор Telegram-канала [**FastNews**](https://t.me/fastnewsdev). Там он рассказывает, как разрабатывает ИИ-агентов и использует их в ежедневной работе.
+
+[Copy the prompt](#english) · [Скопировать промпт](#ru) · [How it works](#how-it-works)
 
 Your year with coding agents in one prompt. Get an **offline HTML report**, **4–11 stats cards** and **a personal roast**. No packages, extra accounts or setup.
 
