@@ -1135,12 +1135,6 @@ def token_card(s, ru):
         share = '<0.1%' if percent < .1 else f'{percent:.1f}%'
         note = f'ОЦЕНЕНО {share} ТОКЕНОВ' if ru else f'{share} OF TOKENS PRICED'
         p.text(540, 531, note, 5, PINK, 'center')
-    sources = s['sources']
-    if sources:
-        covered = sum(bool(v['tokens']) for v in sources.values())
-        if covered != len(sources):
-            info = f'ИСТОЧНИКИ: {covered} ИЗ {len(sources)}' if ru else f'SOURCES: {covered} OF {len(sources)}'
-            p.text(540, 590 if estimate['unpriced_tokens'] else 531, info, 4, LILAC, 'center')
     p.text(540, 664, fmt(total), min(10, 940 // (6*len(fmt(total))-1)), LILAC, 'center')
     p.text(540, 774, 'ВСЕГО ТОКЕНОВ' if ru else 'TOTAL TOKENS', 4, PAPER, 'center')
     for i, (name, value) in enumerate(rows):
