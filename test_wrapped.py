@@ -91,6 +91,83 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(activity.summary()['first'], '2026-03-01')
         self.assertEqual(history.read_bytes(), before)
 
+    def test_native_metrics_with_rollout_supplement(self):
+        start = int(datetime(2026, 2, 1, 9).timestamp())
+        with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db:
+            db.execute('CREATE TABLE threads(id TEXT, source TEXT, cwd TEXT)')
+            db.executemany('INSERT INTO threads VALUES(?, ?, ?)', [
+                ('a', 'cli', 'redaction-canary'), ('b', 'cli', 'redaction-canary'),
+                ('worker', '{"subagent":"review"}', 'private'),
+                ('guard', '{"subagent":{"other":"guardian"}}', 'private')])
+            db.commit()
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as db:
+            db.execute('CREATE TABLE thread_items(thread_id, item_id, item_type, created_at_ms, item_json)')
+            db.execute('CREATE TABLE thread_turns(thread_id, started_at, completed_at)')
+            db.executemany('INSERT INTO thread_turns VALUES(?,?,?)', [
+                ('a', start, start+40), ('b', start+10, start+50), ('worker', start, start+35)])
+            rows = [('a', 'userMessage'), ('b', 'userMessage'), ('a', 'commandExecution'),
+                    ('worker', 'fileChange'), ('guard', 'commandExecution'), ('a', 'contextCompaction')]
+            db.executemany('INSERT INTO thread_items VALUES(?,?,?,?,?)', [
+                (tid, i, typ, start*1000, '{"content":[{"text":"Да!"}]}') for i, (tid, typ) in enumerate(rows)])
+            db.commit()
+        path = self.rollout('a', [('2026-02-01T09:00:00', {'type': 'user_message'})])
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'type': 'token_usage_record', 'timestamp': '2026-02-01T09:01:00',
+                                     'payload': {'response_id': 'test', 'usage': {'input_tokens': 100}}}))
+        stats = wrapped.collect(self.home, 2026, phrases=True)[0].summary()
+        self.assertEqual(stats['messages'], 2)
+        self.assertEqual(stats['phrases'], {'да': 2})
+        self.assertEqual(stats['peak_parallel_chats'], 2)
+        self.assertEqual(stats['tool_calls'], {'main': 1, 'subagent': 1})
+        self.assertEqual(stats['tokens']['input_tokens'], 100)
+        self.assertEqual(stats['main_compactions'], 1)
+        self.assertNotIn('redaction-canary', str(stats))
+
+    def test_rollout_metrics_and_redaction(self):
+        when = '2026-03-20T19:11:12'
+        msg = {'type': 'user_message', 'message': 'go'}
+        marker = 'redaction-canary'
+        path = self.rollout('chat', [(when, msg), (when, dict(msg, message=marker))], cwd=marker)
+        usage = {'input_tokens': 100, 'cached_input_tokens': 70, 'output_tokens': 40,
+                 'reasoning_output_tokens': 12}
+        with path.open('a', encoding='utf-8') as stream:
+            for kind, payload in [('turn_context', {'model': marker}),
+                                  ('token_usage_record', {'response_id': 'abc', 'usage': usage}),
+                                  ('token_usage_record', {'response_id': 'abc', 'usage': usage}),
+                                  ('compacted', {}), ('response_item', {'type': 'function_call', 'call_id': 'id'})]:
+                stream.write(json.dumps({'type': kind, 'timestamp': when, 'payload': payload})+'\n')
+        self.rollout('bot', [(when, msg)], source={'subagent': {'other': 'guardian'}})
+        self.rollout('worker', [(when, msg)], source={'subagent': 'review'})
+        for enabled in (False, True):
+            args = ['--phrases'] if enabled else []
+            result = self.cli('--lang', 'ru', *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = self.root / result.stdout.decode().strip()
+            raw = (out / 'summary.json').read_text(encoding='utf-8')
+            page = (out / 'index.html').read_text(encoding='utf-8')
+            self.assertNotIn(marker, raw + page)
+            stats = json.loads(raw)
+            self.assertEqual(stats['tokens'], usage)
+            self.assertEqual(stats['model_responses'], {'other': 1})
+            self.assertEqual(stats['phrases'], {'go': 1} if enabled else None)
+            self.assertEqual(stats['messages'], 2)
+            self.assertEqual(stats['subagent_chats'], 1)
+            self.assertEqual(stats['tool_calls'], {'main': 1})
+            self.assertEqual(stats['main_compactions'], 1)
+            self.assertEqual((out / 'phrases.png').exists(), enabled)
+            self.assertEqual(stats['weekday_hours'][4][19], 2)
+            self.assertEqual(stats['months'][2], 2)
+            self.assertEqual(stats['workspaces'], 1)
+
+    def test_sparse_history_and_concurrency(self):
+        self.rollout('tiny', [('2026-02-01T10:00:00', {'type': 'user_message'})])
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.root / result.stdout.decode().strip()
+        self.assertEqual({p.stem for p in out.glob('*.png')}, {'wrapped', 'rhythm', 'weekend', 'record'})
+        self.assertEqual(wrapped.peak_threads([(1, 3, 'a'), (2, 4, 'a'), (2, 4, 'b'), (4, 5, 'c')]), 2)
+        self.assertIsNone(wrapped.peak_threads([]))
+
     def test_badges_and_layout(self):
         for count, hour, day in [(1, 0, 1), (3, 3, 5), (3, 16, 2), (15, 17, 1), (3, 8, 5), (3, 18, 5)]:
             a = wrapped.Activity(2026)
@@ -113,8 +190,14 @@ class WrappedTest(unittest.TestCase):
             result = self.cli('--demo', '--lang', lang)
             self.assertEqual(result.returncode, 0, result.stderr)
             out = self.root / result.stdout.decode().strip()
-            self.assertEqual({p.name for p in out.iterdir()}, {'summary.json', 'wrapped.png', 'rhythm.png'})
-            self.assertIn('demo', (out / 'summary.json').read_text(encoding='utf-8'))
+            stats = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
+            self.assertEqual(stats['source'], 'demo')
+            self.assertEqual(len(stats['cards']), 8)
+            self.assertEqual({p.name for p in out.iterdir()}, {'summary.json', 'index.html', *stats['cards']})
+            page = (out / 'index.html').read_text(encoding='utf-8')
+            self.assertEqual(page.count('download="'), 8)
+            self.assertIn(f'lang="{lang}"', page)
+            self.assertNotIn('<script', page)
             for png in out.glob('*.png'):
                 data = png.read_bytes()
                 self.assertEqual(data[:8], b'\x89PNG\r\n\x1a\n')
