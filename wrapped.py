@@ -82,12 +82,12 @@ def sqlite_activity(home, year):
     state, history = latest(home, 'state_'), latest(home, 'thread_history_')
     if not state or not history:
         return activity
-    with closing(sqlite3.connect(state.as_uri() + '?mode=ro')) as db:
+    with closing(sqlite3.connect(state.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         threads = {tid for tid, source in db.execute('SELECT id, source FROM threads')
                    if human_source(source)}
     start, end = [int(datetime(y, 1, 1).timestamp()) * 1000 for y in (year, year + 1)]
-    with closing(sqlite3.connect(history.as_uri() + '?mode=ro')) as db:
+    with closing(sqlite3.connect(history.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         rows = db.execute('''SELECT thread_id, item_id, created_at_ms FROM thread_items
                              WHERE item_type='userMessage' AND created_at_ms>=? AND created_at_ms<?
