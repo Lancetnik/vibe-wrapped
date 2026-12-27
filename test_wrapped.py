@@ -1,4 +1,6 @@
+import hashlib
 import json
+import re
 import sqlite3
 import struct
 import subprocess
@@ -11,6 +13,19 @@ from datetime import datetime
 from pathlib import Path
 
 import wrapped
+
+
+class PromptTest(unittest.TestCase):
+    def test_published_prompts_match_script(self):
+        script = Path(wrapped.__file__)
+        digest = hashlib.sha256(script.read_bytes()).hexdigest()
+        readme = script.with_name('README.md').read_text(encoding='utf-8')
+        prompts = re.findall(r'```text\n(.*?)```', readme, re.DOTALL)
+        self.assertEqual(len(prompts), 2)
+        for lang, prompt in [('en', prompts[0]), ('ru', prompts[1])]:
+            self.assertRegex(prompt, r'https://raw\.githubusercontent\.com/Lancetnik/codex-wrapped/[a-f0-9]{40}/wrapped\.py')
+            self.assertIn(digest, prompt)
+            self.assertIn(f'python3 -I -S wrapped.py --year 2026 --lang {lang}', prompt)
 
 
 class WrappedTest(unittest.TestCase):
