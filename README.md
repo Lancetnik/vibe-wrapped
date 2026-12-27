@@ -1,8 +1,8 @@
 # Vibe Wrapped 2026
 
-Vibe Wrapped создал **Никита Пастухов**, автор Telegram-канала [**FastNews**](https://t.me/fastnewsdev). Там он рассказывает, как разрабатывает ИИ-агентов и использует их в ежедневной работе.
+Я **Никита Пастухов**, автор Vibe Wrapped. Обычно в [**FastNews**](https://t.me/fastnewsdev) я рассказываю, как разрабатываю AI-агентов и сам с ними работаю. А тут попросил одного из них меня прожарить😂
 
-[Copy the prompt](#english) · [Скопировать промпт](#ru) · [How it works](#how-it-works)
+[Copy the prompt](#english) · [Скопировать промпт](#ru) · [Мои карточки и прожарка](#мои-карточки-и-прожарка) · [How it works](#how-it-works)
 
 Your year with coding agents in one prompt. Get an **offline HTML report**, **4–11 stats cards** and **a personal roast**. No packages, extra accounts or setup.
 
@@ -36,9 +36,54 @@ https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/ed6e520d00f132d588556d6
 Основываясь на статистике и всём, что ты знаешь обо мне, прожарь меня по-доброму и без мата.
 ```
 
-<p><img src="examples/wrapped-ru.png" width="24%" alt="Сообщения, сессии и проекты"> <img src="examples/rhythm-ru.png" width="24%" alt="Час пик"> <img src="examples/weekend-ru.png" width="24%" alt="Сообщения в выходные"> <img src="examples/agents-ru.png" width="24%" alt="Субагенты"></p>
+В HTML-отчёте нажми на карточку, чтобы сохранить PNG. Ссылки на проект и канал есть только на последней карточке — делиться ей необязательно. Перед публикацией проверь, хочешь ли ты делиться датами, временем активности и статистикой речи.
 
-Примеры вымышленные. На обложке «19+» означает, что нашлось 19 разных рабочих папок, а для части сессий папка неизвестна. Совпадающие пути у разных агентов считаются один раз. В HTML есть разбивка по источникам, календарь, графики и галерея. Нажми на карточку, чтобы сохранить PNG. Ссылки на проект и канал есть только на последней карточке — делиться ей необязательно. Перед публикацией проверь, хочешь ли ты делиться датами, временем активности и статистикой речи.
+## Мои карточки и прожарка
+
+Вот что получилось на моей истории из Codex, Cursor, BB и Pi. За июль–сентябрь записей не нашлось. Параллельные чаты, сабагенты и операции с инструментами посчитаны только для Codex.
+
+<p>
+  <img src="examples/nikita/01-wrapped.png" width="24%" alt="Босс выходных: 5 767 сообщений, 780 сессий, 43+ проекта">
+  <img src="examples/nikita/07-agents.png" width="24%" alt="529 сессий субагентов, до 6 чатов параллельно">
+  <img src="examples/nikita/05-phrases.png" width="24%" alt="Написал «да» 60 раз, «давай» — 15, «продолжи» — 3">
+  <img src="examples/nikita/02-rhythm.png" width="24%" alt="Пик сообщений в 23:00, самый активный день — воскресенье">
+</p>
+
+> Никита, ты столько лет занимаешься асинхронным Python, что к концу 2026 года сам стал event loop.
+>
+> У тебя шесть параллельных чатов, 529 сессий субагентов, десятки тысяч операций. И где-то посреди всей этой распределённой системы сидит человек, который вручную пишет «да».
+>
+> 60 раз.
+>
+> Ты учишь людей делегировать задачи искусственному интеллекту. Судя по воскресной статистике, освободившееся благодаря делегированию время ты успешно потратил на делегирование дополнительных задач искусственному интеллекту.
+>
+> Ты контрибьютор CPython, поэтому прекрасно знаешь, что у любого цикла должно быть условие выхода. Очень хотелось бы однажды увидеть его в твоём рабочем процессе.
+>
+> А ещё ты ведёшь канал про продуктивность. Учитывая, что самый активный час у тебя в 23:00, я начинаю подозревать, что все эти годы ты изучал продуктивность исключительно из научного интереса.
+>
+> **Желаю тебе в 2027 году наконец автоматизировать отдых.**
+>
+> Только, пожалуйста, не начинай с написания `REST_CHECKLIST.md`.
+
+А вот [чем я занимаю сабагентов в реальности](https://t.me/fastnewsdev/443): прошу одного перечитать мою переписку с другим и найти, что тот потерял, пока писал спеку и тикеты.
+
+<details>
+<summary>Остальные 6 карточек</summary>
+
+<p>
+  <img src="examples/nikita/03-weekend.png" width="32%" alt="36% сообщений пришлось на выходные">
+  <img src="examples/nikita/04-record.png" width="32%" alt="Рекорд: 253 сообщения за воскресенье, 8 ноября">
+  <img src="examples/nikita/06-swearing.png" width="32%" alt="Мат нашёлся в 12 из 5 761 проверенного сообщения">
+</p>
+<p>
+  <img src="examples/nikita/08-tools.png" width="32%" alt="90 262 операции в Codex, из них 19 251 у субагентов">
+  <img src="examples/nikita/09-tokens.png" width="32%" alt="Эквивалент по ценам API — 3 434 доллара, не сумма платежей">
+  <img src="examples/nikita/10-credits.png" width="32%" alt="Vibe Wrapped: ссылки на GitHub и FastNews">
+</p>
+
+На обложке «43+» означает, что нашлось 43 разных рабочих папки, а для части сессий папка неизвестна. Совпадающие пути у разных агентов считаются один раз.
+
+</details>
 
 ## How it works
 
@@ -57,6 +102,6 @@ For a fully offline run without an agent, save [the script](https://raw.githubus
 - **1080 × 1350 PNGs** — pick the cards you want to share. Only the optional closing card (`credits.png`) carries the project and channel links.
 - **`summary.json`** — aggregates only. No raw messages, answers, commands, folder names, paths, thread IDs or arbitrary model names. Never attach real logs to bug reports.
 
-All previews use synthetic data. Run `python3 -m unittest -v` to test with synthetic histories.
+The English preview uses synthetic data. The [Russian cards and roast](#мои-карточки-и-прожарка) are from my own sessions. Run `python3 -m unittest -v` to test with synthetic histories.
 
 [MIT](LICENSE) · [Nikita Pastukhov](https://github.com/Lancetnik) · [Telegram](https://t.me/fastnewsdev) · Independent project, not affiliated with OpenAI.
