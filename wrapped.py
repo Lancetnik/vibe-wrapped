@@ -944,10 +944,31 @@ class Poster:
                 + chunk(b'IEND', b''))
 
 
+CARD_TITLES = {
+    'wrapped': ('MY YEAR WITH AI', 'МОЙ ГОД С AI'),
+    'sources': ('CHAT SOURCES', 'ИСТОЧНИКИ ЧАТОВ'),
+    'rhythm': ('WHEN I CHAT', 'КОГДА Я ПИШУ'),
+    'weekend': ('NIGHTS AND WEEKENDS', 'НОЧИ И ВЫХОДНЫЕ'),
+    'record': ('BUSIEST DAY', 'МОЙ РЕКОРД'),
+    'agents': ('CHATS AND AGENTS', 'ЧАТЫ И АГЕНТЫ'),
+    'tools': ('TOOL USE', 'ИНСТРУМЕНТЫ'),
+    'context': ('CONTEXT WINDOW', 'ОКНО КОНТЕКСТА'),
+    'swearing': ('STRONG LANGUAGE', 'КРЕПКИЕ СЛОВА'),
+    'phrases': ('TOP SHORT MESSAGES', 'ЧАСТЫЕ РЕПЛИКИ'),
+    'tokens': ('TOKEN USAGE', 'РАСХОД ТОКЕНОВ'),
+    'credits': ('Made with Vibe Wrapped', 'Подготовлено с Vibe Wrapped'),
+}
+
+
+def card_title(name, ru):
+    en, rus = CARD_TITLES[name]
+    return rus if ru else en
+
+
 def frame(stats, demo_mode):
     p = Poster()
     if demo_mode:
-        p.text(61, 71, 'DEMO', 3, PINK)
+        p.text(1020, 110, 'DEMO', 3, PINK, 'right')
     p.text(1020, 64, stats['year'], 5, LIME, 'right')
     return p
 
@@ -1194,6 +1215,15 @@ def credits_card(s, ru):
 
 
 def deck(a, s, ru):
+    for name, card in _cards(a, s, ru):
+        if name != 'credits':
+            title = card_title(name, ru)
+            size = min(10, 800 // (6 * len(title) - 1))
+            card.text(60, 82 - size * 7 // 2, title, size)
+        yield name, card
+
+
+def _cards(a, s, ru):
     def t(en, rus):
         return rus if ru else en
 
@@ -1228,9 +1258,10 @@ def deck(a, s, ru):
             (t('WITH SWEARING', 'С МАТОМ'), sw['flagged']),
             (t('CHECKED', 'ПРОВЕРЕНО'), sw['checked'])], PINK)
     if s['phrases']:
-        favorite, *rest = s['phrases'].items()
-        label = t('JUST A DOT', 'ВСЕГО ОДНА ТОЧКА') if favorite[0] == '.' else favorite[0].upper()
-        yield 'phrases', metric_card(s, label, f'{favorite[1]}X', [(k.upper(), f'{v}X') for k, v in rest[:3]], PINK)
+        punctuation = {'.': t('PERIOD', 'ТОЧКА'), '?': t('QUESTION MARK', 'ЗНАК ВОПРОСА')}
+        (label, count), *rest = [(punctuation.get(k, k.upper()), v) for k, v in s['phrases'].items()]
+        unit = t('MESSAGE' if count == 1 else 'MESSAGES', ru_messages(count).upper())
+        yield 'phrases', metric_card(s, label, f'{fmt(count)} {unit}', [(k, f'{fmt(v)}X') for k, v in rest[:3]], PINK)
     if s['tokens']:
         yield 'tokens', token_card(s, ru)
     yield 'credits', credits_card(s, ru)
@@ -1339,7 +1370,7 @@ def report(s, cards, ru):
         sw = s['swearing']
         metrics.append((t('Messages with swearing', 'Сообщений с матом') + f" · {sw['flagged']} / {sw['checked']}", rate_label(sw)))
     if s['phrases']:
-        metrics.extend((f'«{k}»', v) for k, v in s['phrases'].items())
+        metrics.extend((t(f'Messages: “{k}”', f'Сообщения «{k}»'), v) for k, v in s['phrases'].items())
     tiles = ''.join(f'<div><strong>{escape(fmt(v))}</strong>{escape(k)}</div>' for k, v in metrics if v is not None)
     breakdown = ''
     if s['sources']:
@@ -1364,7 +1395,7 @@ def report(s, cards, ru):
     images = []
     for name, data in cards.items():
         url = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
-        images.append(f'<a href="{url}" download="{name}.png"><img src="{url}" alt="{name}" width="1080" height="1350"></a>')
+        images.append(f'<a href="{url}" download="{name}.png"><img src="{url}" alt="{card_title(name, ru)}" width="1080" height="1350"></a>')
     gallery = ''.join(images)
     notes = t('Local time. Dates show observed messages, not guaranteed coverage. Missing metrics are omitted. '
               'Tokens cover recorded responses only. Operations include attempts and waits, not completed tasks. '
@@ -1372,6 +1403,9 @@ def report(s, cards, ru):
               'Местное время. Даты — от первого до последнего найденного сообщения. История может быть неполной. '
               'Недоступные метрики пропущены. Токены — только по ответам с данными о расходе. '
               'Операции включают попытки и ожидания. Параллельность — пересечение завершённых ходов, не часы работы.')
+    if s['phrases']:
+        notes += t(' Short replies count only as whole messages: “Yes!” counts as “yes”, but “yes, go on” does not.',
+                   ' Короткие реплики считаются целиком: «Да!» засчитывается как «да», а «да, продолжай» — нет.')
     if estimate:
         notes += t(' API equivalent: estimated Standard text rates, not a bill. Unpriced models excluded.',
                    ' Эквивалент по API — оценка токенов по тарифу Standard, не счёт. Модели без цены исключены.')

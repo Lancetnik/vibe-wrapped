@@ -232,6 +232,20 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(s['roast_material']['nights_crossing_midnight_same_chat_within_1h'], 3)
         self.assertIn('3 nights', wrapped.roast(s, False))
 
+    def test_phrase_card_counts_whole_messages(self):
+        a = wrapped.Activity(2026)
+        for text in ('Да!', 'да', 'да, продолжай', '.', '?'):
+            a.add(datetime(2026, 1, 1), 'chat', language=wrapped.language_stats(text))
+        stats = dict(a.summary(), source='jsonl')
+        self.assertEqual(stats['phrases'], {'да': 2, '.': 1, '?': 1})
+        for ru, expected in [(True, ['ЧАСТЫЕ РЕПЛИКИ', 'ДА', '2 СООБЩЕНИЯ', 'ТОЧКА', 'ЗНАК ВОПРОСА']),
+                             (False, ['TOP SHORT MESSAGES', 'ДА', '2 MESSAGES', 'PERIOD', 'QUESTION MARK'])]:
+            with patch.object(wrapped.Poster, 'text', autospec=True) as draw:
+                card = dict(wrapped.deck(a, stats, ru))['phrases']
+                labels = [call.args[3] for call in draw.call_args_list if call.args[0] is card]
+                for label in expected:
+                    self.assertIn(label, labels)
+
     def test_swearing_counts_messages_not_words(self):
         path = self.rollout('chat', [])
         user = {'type': 'user_message', 'message': 'блядь fuck!'}
@@ -352,13 +366,17 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(wrapped.peak_threads([(1, 3, 'a'), (2, 4, 'a'), (2, 4, 'b'), (4, 5, 'c')]), 2)
         self.assertIsNone(wrapped.peak_threads([]))
 
-    def test_only_credits_show_links(self):
+    def test_card_titles_and_credits(self):
         activity = wrapped.demo(2026)
-        stats = dict(activity.summary(), source='demo')
+        stats = dict(activity.summary(), source='demo', sources={
+            'Codex': {'messages': 8000, 'chats': 500, 'projects': 15}, 'Pi': {'messages': 2000},
+        })
         for ru in (True, False):
             with patch.object(wrapped.Poster, 'text', autospec=True) as draw:
                 for name, _ in wrapped.deck(activity, stats, ru):
                     labels = [str(call.args[3]).lower() for call in draw.call_args_list]
+                    if name != 'credits':
+                        self.assertIn(wrapped.card_title(name, ru).lower(), labels)
                     for address in ('vibe wrapped', 'github.com/lancetnik/vibe-wrapped', 't.me/fastnewsdev'):
                         self.assertEqual(address in labels, name == 'credits', name)
                     draw.reset_mock()
@@ -395,6 +413,8 @@ class WrappedTest(unittest.TestCase):
             self.assertEqual({p.name for p in out.glob('*.png')}, set(stats['cards']))
             page = (out / 'index.html').read_text(encoding='utf-8')
             self.assertEqual(page.count('download="'), 11)
+            self.assertIn('alt="ЧАСТЫЕ РЕПЛИКИ"' if lang == 'ru' else 'alt="TOP SHORT MESSAGES"', page)
+            self.assertIn('Сообщения «ok»' if lang == 'ru' else 'Messages: “ok”', page)
             self.assertIn('href="https://t.me/fastnewsdev"', page)
             self.assertIn('href="https://github.com/Lancetnik/vibe-wrapped#', page)
             self.assertIn('<title>Vibe Wrapped 2026</title>', page)
