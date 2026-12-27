@@ -1,6 +1,6 @@
 # Codex Wrapped 2026
 
-[Copy the prompt](#english) · [Скопировать промпт](#ru) · [How it works](#how-it-works)
+[Copy the prompt](#english) · [Скопировать промпт](#ru) · [How it works](#how-it-works) · [Telegram: @fastnewsdev](https://t.me/fastnewsdev)
 
 Your year with coding agents in one prompt. Get an **offline HTML report**, **4–11 shareable PNGs** and **a personal roast**. No packages, extra accounts or setup.
 
