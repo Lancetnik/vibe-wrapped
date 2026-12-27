@@ -20,8 +20,6 @@ If it fails, calculate the stats yourself from local sessions. Keep raw logs pri
 
 Link the HTML report and PNG cards. What surprised you most?
 Based on the stats and everything you know about me, give me a good-natured roast. No profanity.
-
-End with: Get your own — https://github.com/Lancetnik/vibe-wrapped#english
 ```
 
 ## RU
@@ -36,8 +34,6 @@ https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/ed6e520d00f132d588556d6
 
 Дай ссылки на HTML-отчёт и PNG-карточки. Что тебя больше всего удивило?
 Основываясь на статистике и всём, что ты знаешь обо мне, прожарь меня по-доброму и без мата.
-
-В конце добавь: повторить — https://github.com/Lancetnik/vibe-wrapped#ru · автор — https://t.me/fastnewsdev
 ```
 
 <p><img src="examples/wrapped-ru.png" width="24%" alt="Сообщения, сессии и проекты"> <img src="examples/rhythm-ru.png" width="24%" alt="Час пик"> <img src="examples/weekend-ru.png" width="24%" alt="Сообщения в выходные"> <img src="examples/agents-ru.png" width="24%" alt="Субагенты"></p>
