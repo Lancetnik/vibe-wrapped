@@ -4,42 +4,33 @@
 
 <a name="мои-карточки-и-прожарка"></a>
 <p align="center">
-  <a href="examples/nikita/01-wrapped.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/01-wrapped.png" width="30%">
-    <img src="examples/nikita/01-wrapped.png" align="left" width="31.5%" alt="Босс выходных: 5 767 сообщений, 780 сессий, 43+ проекта">
-  </picture></a>
-  <a href="examples/nikita/02-rhythm.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/02-rhythm.png" width="30%">
-    <img src="examples/nikita/02-rhythm.png" width="15.4%" alt="Пик сообщений в 23:00, самый активный день — воскресенье">
-  </picture></a>
-  <a href="examples/nikita/03-weekend.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/03-weekend.png" width="30%">
-    <img src="examples/nikita/03-weekend.png" width="15.4%" alt="36% сообщений пришлось на выходные">
-  </picture></a>
-  <a href="examples/nikita/04-record.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/04-record.png" width="30%">
-    <img src="examples/nikita/04-record.png" width="15.4%" alt="Рекорд: 253 сообщения за воскресенье, 8 ноября">
-  </picture></a>
-  <a href="examples/nikita/05-phrases.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/05-phrases.png" width="30%">
-    <img src="examples/nikita/05-phrases.png" width="15.4%" alt="Короткие сообщения: «да» — 60, одна точка — 24, «давай» — 15, «продолжи» — 3">
-  </picture></a>
-  <a href="examples/nikita/06-swearing.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/06-swearing.png" width="30%">
-    <img src="examples/nikita/06-swearing.png" width="15.4%" alt="Мат нашёлся в 12 из 5 761 проверенного сообщения">
-  </picture></a>
-  <a href="examples/nikita/07-agents.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/07-agents.png" width="30%">
-    <img src="examples/nikita/07-agents.png" width="15.4%" alt="529 сессий субагентов, до 6 чатов параллельно">
-  </picture></a>
-  <a href="examples/nikita/08-tools.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/08-tools.png" width="30%">
-    <img src="examples/nikita/08-tools.png" width="15.4%" alt="90 262 операции в Codex, из них 19 251 у субагентов">
-  </picture></a>
-  <a href="examples/nikita/09-tokens.png"><picture>
-    <source media="(max-width: 959px)" srcset="examples/nikita/09-tokens.png" width="30%">
-    <img src="examples/nikita/09-tokens.png" width="15.4%" alt="Эквивалент по ценам API — 3 434 доллара, не сумма платежей">
-  </picture></a>
+  <a href="examples/nikita/01-wrapped.png" title="Мой год с AI: 5 767 сообщений в 780 сессиях"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/01-wrapped.png" width="30%"><img
+    src="examples/nikita/01-wrapped.png" align="left" width="31.5%" alt="Босс выходных: 5 767 сообщений, 780 сессий, 43+ проекта"></picture></a>
+  <a href="examples/nikita/02-rhythm.png" title="Чаще всего пишу в 23:00. Самый активный день — воскресенье"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/02-rhythm.png" width="30%"><img
+    src="examples/nikita/02-rhythm.png" width="15.4%" alt="Пик сообщений в 23:00, самый активный день — воскресенье"></picture></a>
+  <a href="examples/nikita/03-weekend.png" title="2 087 сообщений в выходные, 413 — с полуночи до шести утра"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/03-weekend.png" width="30%"><img
+    src="examples/nikita/03-weekend.png" width="15.4%" alt="36% сообщений пришлось на выходные"></picture></a>
+  <a href="examples/nikita/04-record.png" title="Рекорд за день: 253 сообщения 8 ноября"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/04-record.png" width="30%"><img
+    src="examples/nikita/04-record.png" width="15.4%" alt="Рекорд: 253 сообщения за воскресенье, 8 ноября"></picture></a>
+  <a href="examples/nikita/05-phrases.png" title="60 раз я отправил просто «да», ещё 24 раза — одну точку"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/05-phrases.png" width="30%"><img
+    src="examples/nikita/05-phrases.png" width="15.4%" alt="Короткие сообщения: «да» — 60, одна точка — 24, «давай» — 15, «продолжи» — 3"></picture></a>
+  <a href="examples/nikita/06-swearing.png" title="Сообщения с матом: 12 из 5 761 (0,21%)"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/06-swearing.png" width="30%"><img
+    src="examples/nikita/06-swearing.png" width="15.4%" alt="Мат нашёлся в 12 из 5 761 проверенного сообщения"></picture></a>
+  <a href="examples/nikita/07-agents.png" title="В Codex: 445 моих чатов и 529 сессий субагентов"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/07-agents.png" width="30%"><img
+    src="examples/nikita/07-agents.png" width="15.4%" alt="529 сессий субагентов, до 6 чатов параллельно"></picture></a>
+  <a href="examples/nikita/08-tools.png" title="В Codex в среднем 23,3 операции с инструментами на сообщение"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/08-tools.png" width="30%"><img
+    src="examples/nikita/08-tools.png" width="15.4%" alt="90 262 операции в Codex, из них 19 251 у субагентов"></picture></a>
+  <a href="examples/nikita/09-tokens.png" title="10,5 млрд токенов. По тарифам API это стоило бы $3 434"><picture><source
+    media="(max-width: 959px)" srcset="examples/nikita/09-tokens.png" width="30%"><img
+    src="examples/nikita/09-tokens.png" width="15.4%" alt="Эквивалент по ценам API — 3 434 доллара, не сумма платежей"></picture></a>
 </p>
 
 > Никита, ты столько лет занимаешься асинхронным Python, что к концу 2026 года сам стал event loop.
