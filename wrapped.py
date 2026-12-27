@@ -3,22 +3,24 @@
 
 from __future__ import annotations
 
-import argparse
 import base64
 import binascii
 import json
 import math
 import os
 import random
+import re
 import sqlite3
 import struct
+import sys
 import tempfile
 import zlib
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import date, datetime, timedelta
 from html import escape
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 TOOLS = {'commandExecution', 'fileChange', 'webSearch', 'imageView', 'mcpToolCall',
          'collabAgentToolCall', 'sleep'}
@@ -58,20 +60,39 @@ def api_cost(model, inputs, cached, outputs):
     return ((inputs - cached) * fresh + cached * hit + outputs * generated) / 1_000_000
 
 
-def phrase_id(item):
-    """Only return literal dictionary entries, never a substring or free-form text."""
-    text = item.get('message')
-    if text is None:
-        content = item.get('content', [])
-        if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict):
-            return None
-        text = content[0].get('text')
-    if not isinstance(text, str) or len(text) > 40:
+# Match whole words, not substrings like «страхуй» or «класс».
+SWEAR_WORD = re.compile(
+    r'\b(?:бля(?:ть|дь|ди|дский|дина)?|(?:за|на|по|о|ни|до)?ху(?:й|я|ю|ем|ево|евая|евает|еть|йн[яию])|'
+    r'(?:на|за|вы|про|от|до|под|разъ|объ)?еб(?:ать|ал[аио]?|ан[а-я]*|ись|ет|ут|ешь|ну[а-я]*)|'
+    r'пизд(?:а|ец|еть|ит|ишь|ят|ой|юк|ат[а-я]*)|fuck(?:ing|ed|s|er)?|shit(?:ty)?|bullshit)\b')
+
+
+def language_stats(content):
+    """Reduce a user message immediately to a fixed phrase ID and one boolean."""
+    if isinstance(content, dict):
+        content = content.get('content', content.get('message', content.get('text')))
+    if isinstance(content, list):
+        content = ' '.join(x['text'] for x in content if isinstance(x, dict) and isinstance(x.get('text'), str))
+    if not isinstance(content, str) or not content.strip():
         return None
-    clean = ' '.join(text.lower().split())
-    if clean not in ('.', '?'):
-        clean = clean.rstrip('.!?')
-    return clean if clean in PHRASES else None
+    phrase = ' '.join(content.lower().split()) if len(content) <= 40 else ''
+    if phrase not in ('.', '?'):
+        phrase = phrase.rstrip('.!?')
+    text = re.sub(r'```[\s\S]*?```|`[^`\n]*`|https?://\S+|^[ \t]*>.*$', ' ', content, flags=re.MULTILINE)
+    hit = bool(SWEAR_WORD.search(text.lower().replace('ё', 'е')))
+    return (phrase if phrase in PHRASES else None, hit)
+
+
+def swear_rate(checked, flagged):
+    if not checked:
+        return None
+    return {'checked': checked, 'flagged': flagged, 'percent': round(100*flagged/checked, 3)}
+
+
+def rate_label(stat):
+    if stat['flagged'] and stat['percent'] < .01:
+        return '<0.01%'
+    return f"{stat['percent']:.2f}".rstrip('0').rstrip('.') + '%'
 
 
 def peak_threads(intervals):
@@ -90,8 +111,28 @@ def peak_threads(intervals):
     return peak or None
 
 
+def project_key(raw):
+    """Normalize recorded local roots in memory. Never follow paths supplied by logs."""
+    if not isinstance(raw, str) or not raw or '\0' in raw:
+        return None
+    if raw.startswith('file:'):
+        try:
+            uri = urlsplit(raw)
+        except ValueError:
+            return None
+        if uri.netloc not in ('', 'localhost'):
+            return None
+        raw = unquote(uri.path)
+        if os.name == 'nt' and re.match(r'^/[a-zA-Z]:', raw):
+            raw = raw[1:]
+    path = os.path.normcase(os.path.normpath(raw))
+    if not os.path.isabs(path) or path in (os.path.dirname(path), os.path.normcase(str(Path.home()))):
+        return None
+    return path
+
+
 class Activity:
-    def __init__(self, year, phrases=False):
+    def __init__(self, year):
         self.year = year
         self.days = Counter()
         self.hours = Counter()
@@ -99,12 +140,12 @@ class Activity:
         self.seen = set()
         self.skipped = 0
         self.heat = Counter()
-        self.projects = set()
+        self.project_by_session = {}
         self.subs = set()
         self.ops = Counter()
         self.compactions = Counter()
         self.peak: int | None = None
-        self.phrases_enabled = phrases
+        self.checked = self.flagged = 0
         self.phrases = Counter()
         self.usage = Counter()
         self.models = Counter()
@@ -113,8 +154,29 @@ class Activity:
         self.responses = set()
         self.rollouts = set()
         self.native = False
+        self.sources = {}
+        self.unavailable = []
 
-    def add(self, when, thread, identifier=None, cwd=None, phrase=None):
+
+    def project_counts(self):
+        return {'projects': len(set(self.project_by_session.values())) or None,
+                'sessions_with_project': len(self.project_by_session)}
+
+    def merge(self, name, part):
+        for counter in ('days', 'hours', 'heat', 'usage', 'models', 'costs'):
+            getattr(self, counter).update(getattr(part, counter))
+        self.sessions.update({(name, tid): n for tid, n in part.sessions.items()})
+        self.project_by_session.update({(name, tid): key for tid, key in part.project_by_session.items()})
+        self.priced_tokens += part.priced_tokens
+        self.responses.update(part.responses)
+        self.checked += part.checked
+        self.flagged += part.flagged
+        self.phrases.update(part.phrases)
+        if name == 'Codex':
+            self.subs, self.ops = part.subs, part.ops
+            self.compactions, self.peak = part.compactions, part.peak
+
+    def add(self, when, thread, identifier=None, cwd=None, language=None):
         if when.year != self.year:
             return
         if identifier:
@@ -125,10 +187,16 @@ class Activity:
         self.days[when.date()] += 1
         self.hours[when.hour] += 1
         self.heat[when.weekday(), when.hour] += 1
-        if isinstance(cwd, str) and cwd and cwd != str(Path.home()):
-            self.projects.add(cwd)
-        if self.phrases_enabled and phrase in PHRASES:
-            self.phrases[phrase] += 1
+        if thread not in self.project_by_session:
+            project = project_key(cwd)
+            if project:
+                self.project_by_session[thread] = project
+        if language is not None:
+            phrase, hit = language
+            self.checked += 1
+            self.flagged += int(hit)
+            if phrase in PHRASES:
+                self.phrases[phrase] += 1
 
     def token_record(self, payload, model):
         rid = payload.get('response_id')
@@ -180,6 +248,10 @@ class Activity:
         return {
             'peak_week_mon_sun': [self.days[d] if days[0] <= d <= days[-1] else None for d in week],
             'api_equivalent': self.estimate(),
+            'sources': self.sources, 'unavailable': self.unavailable,
+            'swearing': swear_rate(self.checked, self.flagged),
+            'codex_only_metrics': ['peak_parallel_chats', 'subagent_chats', 'tool_calls',
+                                   'main_compactions', 'max_compactions_in_chat'],
             'year': self.year, 'first': str(days[0]), 'last': str(days[-1]),
             'messages': total, 'sessions': len(self.sessions), 'active_days': len(days),
             'longest_streak': longest, 'peak_date': str(peak), 'peak_messages': self.days[peak],
@@ -191,13 +263,13 @@ class Activity:
             'peak_hour': max(range(24), key=self.hours.__getitem__),
             'max_messages_in_chat': max(self.sessions.values()),
             'longest_quiet_days': max(((days[i]-days[i-1]).days-1 for i in range(1, len(days))), default=0),
-            'workspaces': len(self.projects) or None, 'peak_parallel_chats': self.peak,
+            **self.project_counts(), 'peak_parallel_chats': self.peak,
             'subagent_chats': len(self.subs) or None,
             'tool_calls': dict(self.ops) or None,
             'main_compactions': sum(self.compactions.values()) or None,
             'max_compactions_in_chat': max(self.compactions.values(), default=None),
             'tokens': dict(self.usage) or None, 'model_responses': dict(self.models) or None,
-            'phrases': dict(self.phrases.most_common()) if self.phrases_enabled else None,
+            'phrases': dict(self.phrases.most_common()) or None,
         }
 
 
@@ -223,9 +295,9 @@ def latest(home, prefix):
     return versions[max(versions)] if versions else None
 
 
-def sqlite_activity(home, year, phrases):
-    """Only request message content when the caller opts into fixed phrase counts."""
-    activity = Activity(year, phrases)
+def sqlite_activity(home, year):
+    """Request content only for user messages, not commands or model replies."""
+    activity = Activity(year)
     state, history = latest(home, 'state_'), latest(home, 'thread_history_')
     if not state or not history:
         return activity
@@ -241,7 +313,7 @@ def sqlite_activity(home, year, phrases):
     with closing(sqlite3.connect(history.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         columns = {r[1] for r in db.execute('PRAGMA table_info(thread_items)')}
-        if phrases and 'item_json' in columns:
+        if 'item_json' in columns:
             rows = db.execute('''SELECT thread_id, item_id, created_at_ms, item_type,
                                CASE WHEN item_type='userMessage' THEN item_json END FROM thread_items
                                WHERE created_at_ms>=? AND created_at_ms<? ORDER BY created_at_ms''', (start, end))
@@ -260,7 +332,7 @@ def sqlite_activity(home, year, phrases):
                 phrase = None
                 if raw:
                     try:
-                        phrase = phrase_id(json.loads(raw))
+                        phrase = language_stats(json.loads(raw))
                     except (ValueError, AttributeError, TypeError):
                         activity.skipped += 1
                 activity.add(datetime.fromtimestamp(ms / 1000), tid, iid, cwd, phrase)
@@ -378,7 +450,7 @@ def read_rollout(path, activity):
             message = input_id(data) if typ == 'event_msg' else None
             if message:
                 key, iid = message
-                phrase = phrase_id(data.get('item') or data) if activity.phrases_enabled else None
+                phrase = language_stats(data.get('item') or data)
                 streams[key].append((when, iid, phrase))
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
             activity.skipped += 1
@@ -393,14 +465,14 @@ def read_rollout(path, activity):
         activity.compactions[thread] += len(compact)
 
 
-def collect(home, year, phrases=False):
+def collect(home, year):
     home = home.expanduser().resolve()
     try:
-        activity = sqlite_activity(home, year, phrases)
+        activity = sqlite_activity(home, year)
     except sqlite3.Error:
         activity = None
     if not activity or not activity.native:
-        activity = Activity(year, phrases)
+        activity = Activity(year)
     for folder in ('sessions', 'archived_sessions'):
         root = home / folder
         if root.is_symlink():
@@ -414,9 +486,347 @@ def collect(home, year, phrases=False):
     return activity, 'sqlite' if activity.native else 'jsonl'
 
 
-def demo(year, phrases=False):
+# Only known local stores are inspected, never a
+# recursive scan of the user's home, provider credentials or transcript exports.
+def open_store(path):
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError
+    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+    db.execute('PRAGMA trusted_schema=OFF')
+    db.execute('PRAGMA query_only=ON')
+    return db
+
+
+def files(root, pattern):
+    if not root.is_dir() or root.is_symlink():
+        return
+    base = root.resolve()
+    for path in sorted(base.glob(pattern)):
+        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(base):
+            yield path
+
+
+def records(path, activity):
+    with path.open('rb') as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    yield row
+            except (ValueError, RecursionError):
+                activity.skipped += 1
+
+
+def stamp(raw):
+    if isinstance(raw, (int, float)):
+        return datetime.fromtimestamp(raw / 1000)
+    return local_time(raw)
+
+
+def add_input(activity, raw, thread, key=None, content=None, cwd=None):
+    try:
+        when = stamp(raw)
+    except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+        activity.skipped += 1
+        return
+    if when.year == activity.year:
+        activity.add(when, str(thread), key if isinstance(key, str) else None, cwd, language_stats(content))
+
+
+def desktop_data(home):
+    if sys.platform == 'darwin':
+        return home / 'Library/Application Support'
+    if sys.platform == 'win32':
+        return Path(os.getenv('APPDATA') or home / 'AppData/Roaming')
+    return Path(os.getenv('XDG_CONFIG_HOME') or home / '.config')
+
+
+def workspace_folder(folder):
+    path = folder / 'workspace.json'
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_bytes()).get('folder')
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+
+
+def cursor_history(root, activity, projects):
+    # The plain-text agent-transcripts mirror does not provide message dates.
+    with closing(open_store(root / 'state.vscdb')) as db:
+        rows = db.execute('''SELECT key, json_extract(CAST(value AS TEXT), '$.createdAt'),
+                                    json_extract(CAST(value AS TEXT), '$.bubbleId'),
+                                    json_extract(CAST(value AS TEXT), '$.text'),
+                                    CASE WHEN json_array_length(CAST(value AS TEXT), '$.workspaceUris')=1
+                                    THEN json_extract(CAST(value AS TEXT), '$.workspaceUris[0]') END FROM cursorDiskKV
+                             WHERE key GLOB ? AND json_valid(CAST(value AS TEXT))
+                             AND json_extract(CAST(value AS TEXT), '$.type')=1''', ('bubbleId:*:*',))
+        for key, raw, uid, text, cwd in rows:
+            _, chat, bubble = key.split(':', 2)
+            if raw:
+                add_input(activity, raw, chat, uid or bubble, text, cwd)
+        missing = activity.sessions.keys() - activity.project_by_session.keys()
+        for chat in missing:
+            row = db.execute('''SELECT json_extract(CAST(value AS TEXT), '$.workspaceIdentifier.uri.fsPath')
+                                FROM cursorDiskKV WHERE key=? AND json_valid(CAST(value AS TEXT))''',
+                             ('composerData:' + chat,)).fetchone()
+            project = project_key(row[0]) if row else None
+            if project:
+                activity.project_by_session[chat] = project
+    if len(activity.project_by_session) < len(activity.sessions):
+        cursor_workspaces(root.parent / 'workspaceStorage', projects, activity)
+
+
+def cursor_workspaces(storage, projects, activity):
+    # Older chats may have a workspace index or just a transcript filename.
+    # Never reverse a lossy folder slug: require one unique known local root.
+    slugs = {}
+    for metadata in files(storage, '*/workspace.json'):
+        project = project_key(workspace_folder(metadata.parent))
+        if not project:
+            continue
+        slug = re.sub('[^a-zA-Z0-9]+', '-', project.strip('/\\'))
+        slugs.setdefault(slug, set()).add(project)
+        path = metadata.with_name('state.vscdb')
+        try:
+            with closing(open_store(path)) as db:
+                row = db.execute("SELECT value FROM ItemTable WHERE key='composer.composerData'").fetchone()
+                for item in json.loads(row[0]).get('allComposers', []) if row else []:
+                    chat = item.get('composerId')
+                    if chat in activity.sessions:
+                        activity.project_by_session.setdefault(chat, project)
+        except (sqlite3.Error, OSError, ValueError, AttributeError, TypeError, RecursionError):
+            continue
+    for path in files(projects, '*/agent-transcripts/**/*'):
+        if path.stem not in activity.sessions:
+            continue
+        matches = slugs.get(path.relative_to(projects.resolve()).parts[0], set())
+        if len(matches) == 1:
+            activity.project_by_session.setdefault(path.stem, next(iter(matches)))
+
+
+def vscode_history(root, activity):
+    # Base snapshots and appended request objects in VS Code's JSONL edit log.
+    for path in files(root, '*/chatSessions/*.json*'):
+        if path.suffix == '.json':
+            try:
+                edits = [{'v': json.loads(path.read_bytes())}]
+            except (ValueError, RecursionError):
+                activity.skipped += 1
+                continue
+        elif path.suffix == '.jsonl':
+            edits = records(path, activity)
+        else:
+            continue
+        cwd = workspace_folder(path.parent.parent)
+        for edit in edits:
+            value = edit.get('v')
+            if isinstance(value, dict) and 'requests' in value:
+                if value.get('isImported'):
+                    break
+                requests = value['requests']
+            elif (edit.get('k') or [None])[0] == 'requests':
+                requests = value if isinstance(value, list) else [value]
+            else:
+                continue
+            for req in requests or []:
+                if isinstance(req, dict) and req.get('timestamp'):
+                    key = req.get('requestId') or f"{path.stem}:{req['timestamp']}"
+                    add_input(activity, req['timestamp'], path.stem, key, req.get('message'), cwd)
+
+
+def pi_file(path, activity, *, usage_only=False):
+    session, cwd = path.stem, None
+    for row in records(path, activity):
+        if row.get('type') == 'session':
+            session = row.get('id') or session
+            cwd = row.get('cwd')
+            continue
+        msg = row.get('message')
+        if row.get('type') != 'message' or not isinstance(msg, dict):
+            continue
+        raw = msg.get('timestamp') or row.get('timestamp')
+        if msg.get('role') == 'user' and not usage_only:
+            add_input(activity, raw, session, row.get('id'), msg, cwd)
+        if msg.get('role') != 'assistant' or not isinstance(msg.get('usage'), dict):
+            continue
+        try:
+            if stamp(raw).year != activity.year:
+                continue
+        except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+            activity.skipped += 1
+            continue
+        usage = msg['usage']
+        fresh, hit, write = (usage.get(k, 0) for k in ('input', 'cacheRead', 'cacheWrite'))
+        if not all(type(v) is int and v >= 0 for v in (fresh, hit, write)):
+            continue
+        model = msg.get('model') if msg.get('provider') in ('openai', 'openai-codex') else None
+        activity.token_record({'response_id': msg.get('responseId') or row.get('id'), 'usage': {
+            'input_tokens': fresh + hit + write, 'cached_input_tokens': hit,
+            'output_tokens': usage.get('output', 0), 'reasoning_output_tokens': usage.get('reasoning', 0)}}, model)
+
+
+def pi_history(root, activity):
+    for path in files(root, '*/*.jsonl'):
+        pi_file(path, activity)
+
+
+def bb_history(root, activity, native):
+    # Provider mirrors can contain replayed inputs, system prompts and forks.
+    # Count only user-initiated BB events; use registered Pi files for usage only.
+    links = set()
+    with closing(open_store(root / 'bb.db')) as db:
+        mapped = {}
+        folders = {}
+        fields = {r[1] for r in db.execute('PRAGMA table_info(environments)')}
+        if {'id', 'project_id', 'path', 'is_worktree'} <= fields and any(
+                r[1] == 'environment_id' for r in db.execute('PRAGMA table_info(threads)')):
+            # Map BB worktrees to their project's main folder, if known.
+            roots = {}
+            for pid, path in db.execute('SELECT project_id, path FROM environments WHERE is_worktree=0 ORDER BY id'):
+                if pid and project_key(path):
+                    roots.setdefault(pid, path)
+            for tid, pid, path, worktree in db.execute('''SELECT t.id, e.project_id, e.path, e.is_worktree
+                    FROM threads t JOIN environments e ON t.environment_id=e.id'''):
+                folders[tid] = roots.get(pid, path) if worktree else path
+        for tid, pid in db.execute('SELECT DISTINCT thread_id, provider_thread_id FROM events WHERE provider_thread_id IS NOT NULL'):
+            mapped.setdefault(tid, set()).add(pid)
+        rows = db.execute('''SELECT e.thread_id, t.provider_id, e.created_at, e.id,
+                                    json_extract(e.data,'$.input') FROM events e
+                             JOIN threads t ON t.id=e.thread_id WHERE e.type='client/turn/requested'
+                             AND json_extract(e.data,'$.initiator')='user' AND t.deleted_at IS NULL''')
+        for tid, provider, raw, uid, content in rows:
+            ids = mapped.get(tid, set())
+            if provider in ('codex', 'claude', 'claude-code') and ids.intersection(native):
+                continue
+            if provider == 'pi':
+                links.update(ids)
+            if isinstance(content, str) and content.startswith('['):
+                try:
+                    content = json.loads(content)
+                except ValueError:
+                    content = None
+            add_input(activity, raw, tid, uid, content, folders.get(tid))
+    for path in files(root / 'plugins/provider-pi/bridge-data/sessions', '*.jsonl'):
+        if path.stem in links:
+            pi_file(path, activity, usage_only=True)
+
+
+def claude_history(root, activity):
+    for path in files(root, '*/*.jsonl'):
+        for row in records(path, activity):
+            if row.get('type') != 'user' or row.get('isMeta') or row.get('isSidechain'):
+                continue
+            msg = row.get('message') or {}
+            content = msg.get('content') if isinstance(msg, dict) else None
+            if isinstance(content, list) and not any(isinstance(c, dict) and c.get('type') == 'text' for c in content):
+                continue
+            if content and not row.get('toolUseResult'):
+                add_input(activity, row.get('timestamp'), row.get('sessionId') or path.stem, row.get('uuid'),
+                          content, row.get('cwd'))
+
+
+def gemini_history(root, activity):
+    for path in files(root, '*/chats/session-*.json'):
+        try:
+            data = json.loads(path.read_bytes())
+        except (ValueError, RecursionError):
+            activity.skipped += 1
+            continue
+        cwd = data.get('projectRoot')
+        marker = path.parent.parent / '.project_root'
+        if not cwd and marker.is_file() and not marker.is_symlink():
+            with suppress(OSError, ValueError):
+                cwd = marker.read_text(encoding='utf-8').strip()
+        for msg in data.get('messages', []):
+            if msg.get('type') == 'user':
+                add_input(activity, msg.get('timestamp'), data.get('sessionId') or path.stem, msg.get('id'), msg, cwd)
+
+
+def copilot_history(root, activity):
+    for path in files(root, '*/events.jsonl'):
+        cwd = None
+        for row in records(path, activity):
+            if row.get('type') == 'session.start':
+                cwd = ((row.get('data') or {}).get('context') or {}).get('cwd')
+            if row.get('type') == 'user.message':
+                add_input(activity, row.get('timestamp'), path.parent.name, row.get('id'), row.get('data'), cwd)
+
+
+def opencode_history(root, activity):
+    with closing(open_store(root / 'opencode.db')) as db:
+        fields = {r[1] for r in db.execute('PRAGMA table_info(part)')}
+        folders = {}
+        if any(r[1] == 'directory' for r in db.execute('PRAGMA table_info(session)')):
+            folders = dict(db.execute('SELECT id, directory FROM session WHERE parent_id IS NULL'))
+        rows = db.execute('''SELECT m.session_id, m.time_created, m.id FROM message m
+                             JOIN session s ON s.id=m.session_id WHERE s.parent_id IS NULL
+                             AND json_extract(m.data,'$.role')='user' ''')
+        for tid, raw, key in rows:
+            text = None
+            if {'message_id', 'data'} <= fields and stamp(raw).year == activity.year:
+                parts = db.execute('''SELECT json_extract(data, '$.text') FROM part WHERE message_id=?
+                                      AND json_extract(data, '$.type')='text'
+                                      AND coalesce(json_extract(data, '$.synthetic'),0)=0''', (key,))
+                text = ' '.join(v for (v,) in parts if isinstance(v, str))
+            add_input(activity, raw, tid, key, text, folders.get(tid))
+
+
+def collect_all(home, year, *, user_home=None):
+    base = user_home or Path.home()
+    desktop = desktop_data(base)
+    codex, _ = collect(home, year)
+    result = Activity(year)
+    native = set(codex.sessions)
+    stores = [
+        ('Codex', home, None),
+        ('Claude Code', base / '.claude/projects', claude_history),
+        ('Pi', base / '.pi/agent/sessions', pi_history),
+        ('Cursor', desktop / 'Cursor/User/globalStorage', cursor_history),
+        ('VS Code', desktop / 'Code/User/workspaceStorage', vscode_history),
+        ('Gemini CLI', base / '.gemini/tmp', gemini_history),
+        ('Copilot CLI', base / '.copilot/session-state', copilot_history),
+        ('OpenCode', base / '.local/share/opencode', opencode_history),
+        ('BB', base / '.bb', bb_history),
+    ]
+    sources, unavailable = {}, []
+    for name, root, reader in stores:
+        if reader is None:
+            part = codex
+        elif not root.is_dir() or root.is_symlink():
+            continue
+        else:
+            part = Activity(year)
+            # Some providers persist the same response in more than one store.
+            if reader in (pi_history, bb_history):
+                part.responses = result.responses.copy()
+            try:
+                if reader is bb_history:
+                    bb_history(root, part, native)
+                elif reader is cursor_history:
+                    cursor_history(root, part, base / '.cursor/projects')
+                else:
+                    reader(root, part)
+            except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
+                unavailable.append(name)
+                continue
+        result.skipped += part.skipped
+        if not part.days:
+            continue
+        native.update(part.sessions)
+        result.merge(name, part)
+        sources[name] = {'messages': sum(part.days.values()), 'chats': len(part.sessions), **part.project_counts(),
+                         'tokens': part.usage['input_tokens'] + part.usage['output_tokens'] or None,
+                         'api_equivalent': part.estimate(), 'checked_messages': part.checked,
+                         'first': str(min(part.days)), 'last': str(max(part.days))}
+    result.sources = sources
+    result.unavailable = unavailable
+    return result, 'all'
+
+
+def demo(year):
     rng = random.Random(42)
-    activity = Activity(year, phrases)
+    activity = Activity(year)
     day = datetime(year, 1, 5)
     while day.year == year:
         if rng.random() < (0.66 if day.weekday() < 5 else 0.83):
@@ -428,7 +838,7 @@ def demo(year, phrases=False):
     activity.ops.update({'main': 142512, 'subagent': 71248})
     activity.subs.update(range(1142))
     activity.peak = 6
-    activity.projects.update(range(19))
+    activity.project_by_session = {tid: i % 19 for i, tid in enumerate(activity.sessions)}
     activity.compactions.update({i: i % 9 + 1 for i in range(86)})
     for model, repeats in [('gpt-5.4', 15_000), ('gpt-5.3-codex', 5000)]:
         counts = {'input_tokens': 162500, 'cached_input_tokens': 151125,
@@ -436,8 +846,9 @@ def demo(year, phrases=False):
         activity.models[model] = repeats
         activity.usage.update({k: v * repeats for k, v in counts.items()})
         activity.price(model, counts, repeats)
-    if phrases:
-        activity.phrases.update({'.': 152, 'ok': 97, 'go': 64})
+    activity.checked = sum(activity.days.values())
+    activity.flagged = 274
+    activity.phrases.update({'.': 152, 'ok': 97, 'go': 64})
     return activity
 
 
@@ -571,10 +982,13 @@ def cover(a, s, ru, demo_mode):
     title = badge(s, ru)[0]
     size = min(13, 960 // (len(title)*6 - 1))
     p.text(540, 570, title, size, LIME, 'center')
-    labels = ('СООБЩЕНИЙ', 'ЧАТОВ', 'ДНЕЙ') if ru else ('MESSAGES', 'CHATS', 'DAYS')
-    number(p, 214, s['messages'], labels[0])
-    number(p, 540, s['sessions'], labels[1])
-    number(p, 866, s['active_days'], labels[2])
+    number(p, 214, s['messages'], 'СООБЩЕНИЙ' if ru else 'MESSAGES')
+    number(p, 540, s['sessions'], 'СЕССИЙ' if ru else 'SESSIONS')
+    if s['projects']:
+        suffix = '+' if s['sessions_with_project'] < s['sessions'] else ''
+        number(p, 866, str(s['projects']) + suffix, 'ПРОЕКТОВ' if ru else 'PROJECTS')
+    else:
+        number(p, 866, s['active_days'], 'ДНЕЙ' if ru else 'DAYS')
     first = date(a.year, 1, 1)
     start = first - timedelta(days=first.weekday())
     max_count = max(a.days.values())
@@ -685,6 +1099,23 @@ def usd(value):
     return f'${value:,.2f}'.replace(',', ' ')
 
 
+def source_card(s, ru):
+    p = frame(s, s['source'] == 'demo')
+    ranked = sorted(s['sources'].items(), key=lambda item: -item[1]['messages'])
+    p.text(540, 184, 'МОИ АГЕНТЫ' if ru else 'MY AGENTS', 11, LIME, 'center')
+    p.text(540, 308, 'СООБЩЕНИЙ' if ru else 'MESSAGES', 5, LILAC, 'center')
+    step = min(175, 810 // len(ranked))
+    start = 790 - step*len(ranked)//2
+    for i, (name, entry) in enumerate(ranked):
+        y = start + step*i
+        n = entry['messages']
+        p.text(65, y, name.upper(), 5)
+        p.text(1015, y, fmt(n), 5, LILAC, 'right')
+        p.box(65, y+52, 950, 20, PANEL)
+        p.box(65, y+52, max(5, round(950*n/ranked[0][1]['messages'])), 20, LIME if not i else PURPLE)
+    return p
+
+
 def token_card(s, ru):
     u = s['tokens']
     total = u['input_tokens'] + u['output_tokens']
@@ -704,6 +1135,12 @@ def token_card(s, ru):
         share = '<0.1%' if percent < .1 else f'{percent:.1f}%'
         note = f'ОЦЕНЕНО {share} ТОКЕНОВ' if ru else f'{share} OF TOKENS PRICED'
         p.text(540, 531, note, 5, PINK, 'center')
+    sources = s['sources']
+    if sources:
+        covered = sum(bool(v['tokens']) for v in sources.values())
+        if covered != len(sources):
+            info = f'ИСТОЧНИКИ: {covered} ИЗ {len(sources)}' if ru else f'SOURCES: {covered} OF {len(sources)}'
+            p.text(540, 590 if estimate['unpriced_tokens'] else 531, info, 4, LILAC, 'center')
     p.text(540, 664, fmt(total), min(10, 940 // (6*len(fmt(total))-1)), LILAC, 'center')
     p.text(540, 774, 'ВСЕГО ТОКЕНОВ' if ru else 'TOTAL TOKENS', 4, PAPER, 'center')
     for i, (name, value) in enumerate(rows):
@@ -719,32 +1156,41 @@ def deck(a, s, ru):
 
     demo_mode = s['source'] == 'demo'
     yield 'wrapped', cover(a, s, ru, demo_mode)
+    if len(s['sources']) > 1:
+        yield 'sources', source_card(s, ru)
     yield 'rhythm', rhythm(s, ru, demo_mode)
     ratio = s['weekend'] / s['messages']
     yield 'weekend', metric_card(s, f'{ratio:.0%}', t('WEEKEND MESSAGES', 'СООБЩЕНИЙ В ВЫХОДНЫЕ'), [
         (t('SAT + SUN', 'СБ + ВС'), s['weekend']), (t('00-06H', 'С 00 ДО 06'), s['night_00_06']),
         (t('DAY STREAK', 'ДНЕЙ ПОДРЯД'), s['longest_streak'])], PINK, ratio)
     yield 'record', record_card(s, ru)
+    codex = s['sources'].get('Codex', {'messages': s['messages'], 'chats': s['sessions']})
+    scope = ' / CODEX' if len(s['sources']) > 1 else ''
     if s['subagent_chats']:
-        yield 'agents', metric_card(s, s['subagent_chats'], t('SUBAGENT CHATS', 'СЕССИЙ СУБАГЕНТОВ'), [
-            (t('MY CHATS', 'МОИХ ЧАТОВ'), s['sessions']), (t('WORKSPACES', 'РАБОЧИХ ПАПОК'), s['workspaces']),
+        yield 'agents', metric_card(s, s['subagent_chats'], t('SUBAGENT CHATS', 'СЕССИЙ СУБАГЕНТОВ') + scope, [
+            (t('MY CHATS', 'МОИХ ЧАТОВ'), codex['chats']), (t('PROJECTS', 'ПРОЕКТОВ'), codex.get('projects', s['projects'])),
             (t('PARALLEL CHATS', 'ЧАТОВ ПАРАЛЛЕЛЬНО'), s['peak_parallel_chats'])], LILAC)
     if s['tool_calls']:
         calls = s['tool_calls']
         total = sum(calls.values())
-        yield 'tools', metric_card(s, total, t('TOOL OPERATIONS', 'ОПЕРАЦИЙ'), [
+        yield 'tools', metric_card(s, total, t('TOOL OPERATIONS', 'ОПЕРАЦИЙ') + scope, [
             ('CODEX', calls.get('main')), (t('SUBAGENTS', 'СУБАГЕНТЫ'), calls.get('subagent')),
-            (t('PER MESSAGE', 'НА СООБЩЕНИЕ'), f"{total/s['messages']:.1f}")], LIME, calls.get('main', 0)/total)
+            (t('PER MESSAGE', 'НА СООБЩЕНИЕ'), f"{total/codex['messages']:.1f}")], LIME, calls.get('main', 0)/total)
     if s['main_compactions']:
-        yield 'context', metric_card(s, s['main_compactions'], t('CONTEXT COMPACTIONS', 'СЖАТИЙ КОНТЕКСТА'), [
+        yield 'context', metric_card(s, s['main_compactions'], t('CONTEXT COMPACTIONS', 'СЖАТИЙ КОНТЕКСТА') + scope, [
             (t('MAX IN ONE CHAT', 'МАКСИМУМ В ЧАТЕ'), s['max_compactions_in_chat']),
-            (t('MY CHATS', 'МОИХ ЧАТОВ'), s['sessions'])], PINK)
-    if s['tokens']:
-        yield 'tokens', token_card(s, ru)
+            (t('MY CHATS', 'МОИХ ЧАТОВ'), codex['chats'])], PINK)
+    if s['swearing']:
+        sw = s['swearing']
+        yield 'swearing', metric_card(s, rate_label(sw), t('MESSAGES WITH SWEARING', 'СООБЩЕНИЙ С МАТОМ'), [
+            (t('WITH SWEARING', 'С МАТОМ'), sw['flagged']),
+            (t('CHECKED', 'ПРОВЕРЕНО'), sw['checked'])], PINK)
     if s['phrases']:
         favorite, *rest = s['phrases'].items()
         label = t('JUST A DOT', 'ВСЕГО ОДНА ТОЧКА') if favorite[0] == '.' else favorite[0].upper()
         yield 'phrases', metric_card(s, label, f'{favorite[1]}X', [(k.upper(), f'{v}X') for k, v in rest[:3]], PINK)
+    if s['tokens']:
+        yield 'tokens', token_card(s, ru)
 
 
 def roast(s, ru):
@@ -757,16 +1203,16 @@ def roast(s, ru):
         return (f'В выходные ты отправил {s["weekend"]} из {n} сообщений. Хорошо, что хоть у календаря пятидневка.' if ru else
                 f'{s["weekend"]} of your {n} messages landed on weekends. At least the calendar gets two days off.')
     if s['night_00_06'] / n >= .18:
-        return (f'С полуночи до шести утра ты отправил {s["night_00_06"]} сообщений. Хорошо, что у Codex нет режима «Не беспокоить».' if ru else
-                f'{s["night_00_06"]} messages between midnight and 6 AM. Good thing Codex has no Do Not Disturb button.')
+        return (f'С полуночи до шести утра ты отправил {s["night_00_06"]} сообщений. Хорошо, что у агентов нет режима «Не беспокоить».' if ru else
+                f'{s["night_00_06"]} messages between midnight and 6 AM. Good thing AI has no Do Not Disturb button.')
     if s['longest_streak'] >= 7:
-        return (f'Дней с Codex подряд: {s["longest_streak"]}. У некоторых закваска получает меньше внимания.' if ru else
-                f'{s["longest_streak"]} days in a row with Codex. Some sourdough starters get less attention.')
+        return (f'Дней с агентами подряд: {s["longest_streak"]}. У некоторых закваска получает меньше внимания.' if ru else
+                f'{s["longest_streak"]} days in a row with AI. Some sourdough starters get less attention.')
     if chats >= 10:
         return (f'Чатов: {chats}. Где-нибудь среди них наверняка есть тот самый «быстрый вопрос».' if ru else
                 f'{chats} chats. Somewhere in there, a quick question is still going strong.')
-    return (f'Пик сообщений в {hour:02}:00. На это время у Codex теперь стоит напоминание «собраться».' if ru else
-            f'Peak hour: {hour:02}:00. Codex has a recurring calendar event called “Brace yourself”.')
+    return (f'Пик сообщений в {hour:02}:00. На это время у агента теперь стоит напоминание «собраться».' if ru else
+            f'Peak hour: {hour:02}:00. Your agent has a recurring calendar event called “Brace yourself”.')
 
 
 def report(s, cards, ru):
@@ -782,11 +1228,12 @@ def report(s, cards, ru):
             intensity = round(math.sqrt(n/high)*100)
             heat += f'<i title="{labels[d]} {h:02}:00 — {n}" style="--i:{intensity}%"></i>'
     metrics = [
-        (t('Messages', 'Сообщений'), s['messages']), (t('Chats', 'Чатов'), s['sessions']),
+        (t('Messages', 'Сообщений'), s['messages']), (t('Sessions', 'Сессий'), s['sessions']),
+        (t('Projects found', 'Найдено проектов'), s['projects']),
         (t('Active days', 'Активных дней'), s['active_days']), (t('Longest streak, days', 'Дней подряд'), s['longest_streak']),
         (t('Longest gap, full days', 'Дней без сообщений подряд'), s['longest_quiet_days']),
         (t('Most messages in a chat', 'Рекорд сообщений в чате'), s['max_messages_in_chat']),
-        (t('Workspaces', 'Рабочих папок'), s['workspaces']), (t('Subagent chats', 'Сессий субагентов'), s['subagent_chats']),
+        (t('Subagent chats', 'Сессий субагентов'), s['subagent_chats']),
         (t('Concurrent chats, at least', 'Чатов параллельно, минимум'), s['peak_parallel_chats']),
         (t('Main compactions', 'Сжатий основного агента'), s['main_compactions']),
         (t('Weekend messages', 'В выходные'), s['weekend']), (t('Midnight to 06:00', 'С полуночи до 06:00'), s['night_00_06'])]
@@ -806,9 +1253,30 @@ def report(s, cards, ru):
         if estimate['unpriced_tokens']:
             metrics.append((t('Tokens without a rate', 'Токенов без тарифа'), estimate['unpriced_tokens']))
         metrics.extend((k + ' / API', usd(v)) for k, v in estimate['usd_by_model'].items())
+    if s['swearing']:
+        sw = s['swearing']
+        metrics.append((t('Messages with swearing', 'Сообщений с матом') + f" · {sw['flagged']} / {sw['checked']}", rate_label(sw)))
     if s['phrases']:
         metrics.extend((f'«{k}»', v) for k, v in s['phrases'].items())
-    tiles = ''.join(f'<div><strong>{fmt(v)}</strong>{escape(k)}</div>' for k, v in metrics if v is not None)
+    tiles = ''.join(f'<div><strong>{escape(fmt(v))}</strong>{escape(k)}</div>' for k, v in metrics if v is not None)
+    breakdown = ''
+    if s['sources']:
+        heads = t(['Source', 'Messages', 'Sessions', 'Projects', 'Tokens', 'API equivalent', 'Observed dates'],
+                  ['Источник', 'Сообщения', 'Сессии', 'Проекты', 'Токены', 'По API', 'Период'])
+        breakdown = '<div class="scroll"><table><tr>' + ''.join(f'<th>{k}</th>' for k in heads) + '</tr>'
+        for name, row in s['sources'].items():
+            dollars = usd(row['api_equivalent']['standard_usd']) if row['api_equivalent'] else '—'
+            values = [name, row['messages'], row['chats'], row['projects'] or '—', row['tokens'] or '—', dollars,
+                      row['first']+' — '+row['last']]
+            breakdown += '<tr>' + ''.join(f'<td>{escape(fmt(x))}</td>' for x in values) + '</tr>'
+        breakdown += '</table></div><small>' + t('— means unavailable. Parallelism, tools, compaction and subagent metrics cover Codex only.',
+                                                 'Прочерк — нет данных. Параллельность, операции, сжатия и субагенты — только Codex.') + '</small>'
+    if s['projects']:
+        known, total = fmt(s['sessions_with_project']), fmt(s['sessions'])
+        breakdown += '<p>' + t(f'Project identified for {known} of {total} sessions. Matching working folders count once across agents.',
+                               f'Проект определён для {known} из {total} сессий. Одинаковые рабочие папки у разных агентов считаются один раз.') + '</p>'
+    if s['unavailable']:
+        breakdown += '<p>' + t('Could not read: ', 'Не удалось прочитать: ') + ', '.join(s['unavailable']) + '</p>'
     months = ''.join(f'<div><small>{fmt(v)}</small><i style="height:{round(115*v/max(s["months"]))}px"></i>'
                      f'<small>{i:02}</small></div>' for i, v in enumerate(s['months'], 1))
     images = []
@@ -842,9 +1310,10 @@ strong{{display:block;font:700 clamp(17px,2vw,24px)/1.6 monospace;color:#fff4d8}
 .scroll{{overflow-x:auto}}.months{{display:flex;gap:8px;align-items:end;min-width:620px;text-align:center}}
 .months div{{flex:1}}.months i{{display:block;background:#9674ff;margin:6px 0}}
 nav{{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:20px}}img{{display:block;width:100%;height:auto;border-radius:16px;border:1px solid #453972}}
+table{{width:100%;margin-bottom:.5em;white-space:nowrap;border-collapse:collapse}}td,th{{text-align:left;padding:.6em;border-bottom:1px solid #453972}}th{{color:#c0ff58}}
 a{{color:#c0ff58}}footer{{margin-top:42px;font-size:14px}}</style>
 <header>{s['year']} {' / DEMO' if s['source']=='demo' else ''}</header><h1>{s['title']}</h1>
-{s['first']} — {s['last']}<article>{escape(roast(s, ru))}</article><section>{tiles}</section>
+{s['first']} — {s['last']}<article>{escape(roast(s, ru))}</article>{breakdown}<br><br><section>{tiles}</section>
 <h2>{t('Messages by local hour', 'Сообщения по часам')}</h2><div class="scroll"><div class="heat">{heat}</div></div>
 <h2>{t('Messages by month', 'Сообщения по месяцам')}</h2><div class="scroll"><div class="months">{months}</div></div>
 <h2>{t('Choose a card to save', 'Нажми на карточку, чтобы сохранить PNG')}</h2><nav>{gallery}</nav>
@@ -852,32 +1321,29 @@ a{{color:#c0ff58}}footer{{margin-top:42px;font-size:14px}}</style>
 <a href="https://github.com/Lancetnik/codex-wrapped#{'ru' if ru else 'english'}">github.com/Lancetnik/codex-wrapped</a></footer></html>'''
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--year', type=int, default=date.today().year)
-    parser.add_argument('--lang', choices=('ru', 'en'), default='en')
-    parser.add_argument('--home', type=Path, default=os.getenv('CODEX_HOME') or Path.home() / '.codex')
-    parser.add_argument('--demo', action='store_true', help='Use synthetic events instead of local history')
-    parser.add_argument('--phrases', action='store_true', help='Count exact matches to a fixed list of short phrases locally')
-    args = parser.parse_args()
-    if not 2025 <= args.year <= 2099:
-        parser.error('Choose a year from 2025 to 2099.')
-    ru = args.lang == 'ru'
-    a, source = (demo(args.year, args.phrases), 'demo') if args.demo else collect(args.home, args.year, args.phrases)
+def render(a, source, ru):
     if not a.days:
-        parser.error('Нет сообщений за этот год. Проверьте CODEX_HOME и доступ к истории.' if ru else
-                     'No messages found for this year. Check CODEX_HOME and local history access.')
+        raise SystemExit(('Нет сообщений за этот год. Проверьте доступ к истории. ' if ru else
+                          'No messages found for this year. Check local history access. ') + ', '.join(a.unavailable))
     stats = a.summary()
     stats['source'] = source
     stats['title'] = badge(stats, ru)[0]
     cards = {name: card.png() for name, card in deck(a, stats, ru)}
     stats['cards'] = [name + '.png' for name in cards]
-    out = Path(tempfile.mkdtemp(prefix=f'codex-wrapped-{args.year}-', dir='.'))
+    out = Path(tempfile.mkdtemp(prefix=f'codex-wrapped-{a.year}-', dir='.'))
     for name, data in cards.items():
         (out / f'{name}.png').write_bytes(data)
     (out / 'index.html').write_text(report(stats, cards, ru), encoding='utf-8')
     (out / 'summary.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    print(out.name)
+    return out
+
+
+def main():
+    if len(sys.argv) != 1:
+        raise SystemExit('Run this script without arguments.')
+    home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex')
+    activity, source = collect_all(home, 2026)
+    print(render(activity, source, Path(__file__).stem.endswith('_ru')).name)
 
 
 if __name__ == '__main__':

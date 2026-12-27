@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import struct
@@ -11,6 +12,7 @@ import zlib
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import wrapped
 
@@ -25,7 +27,8 @@ class PromptTest(unittest.TestCase):
         for lang, prompt in [('en', prompts[0]), ('ru', prompts[1])]:
             self.assertRegex(prompt, r'https://raw\.githubusercontent\.com/Lancetnik/codex-wrapped/[a-f0-9]{40}/wrapped\.py')
             self.assertIn(digest, prompt)
-            self.assertIn(f'python3 -I -S wrapped.py --year 2026 --lang {lang}', prompt)
+            self.assertIn(f'wrapped_{lang}.py', prompt)
+            self.assertNotIn('--', prompt)
 
 
 class WrappedTest(unittest.TestCase):
@@ -114,7 +117,7 @@ class WrappedTest(unittest.TestCase):
         with path.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({'type': 'token_usage_record', 'timestamp': '2026-02-01T09:01:00',
                                      'payload': {'response_id': 'test', 'usage': {'input_tokens': 100}}}))
-        stats = wrapped.collect(self.home, 2026, phrases=True)[0].summary()
+        stats = wrapped.collect(self.home, 2026)[0].summary()
         self.assertEqual(stats['messages'], 2)
         self.assertEqual(stats['phrases'], {'да': 2})
         self.assertEqual(stats['peak_parallel_chats'], 2)
@@ -127,7 +130,7 @@ class WrappedTest(unittest.TestCase):
         when = '2026-03-20T19:11:12'
         msg = {'type': 'user_message', 'message': 'go'}
         marker = 'redaction-canary'
-        path = self.rollout('chat', [(when, msg), (when, dict(msg, message=marker))], cwd=marker)
+        path = self.rollout('chat', [(when, msg), (when, dict(msg, message=marker))], cwd=str(self.root / marker))
         usage = {'input_tokens': 100, 'cached_input_tokens': 70, 'output_tokens': 40,
                  'reasoning_output_tokens': 12}
         with path.open('a', encoding='utf-8') as stream:
@@ -138,9 +141,8 @@ class WrappedTest(unittest.TestCase):
                 stream.write(json.dumps({'type': kind, 'timestamp': when, 'payload': payload})+'\n')
         self.rollout('bot', [(when, msg)], source={'subagent': {'other': 'guardian'}})
         self.rollout('worker', [(when, msg)], source={'subagent': 'review'})
-        for enabled in (False, True):
-            args = ['--phrases'] if enabled else []
-            result = self.cli('--lang', 'ru', *args)
+        for lang in ('ru', 'en'):
+            result = self.cli(lang)
             self.assertEqual(result.returncode, 0, result.stderr)
             out = self.root / result.stdout.decode().strip()
             raw = (out / 'summary.json').read_text(encoding='utf-8')
@@ -149,15 +151,16 @@ class WrappedTest(unittest.TestCase):
             stats = json.loads(raw)
             self.assertEqual(stats['tokens'], usage)
             self.assertEqual(stats['model_responses'], {'other': 1})
-            self.assertEqual(stats['phrases'], {'go': 1} if enabled else None)
+            self.assertEqual(stats['phrases'], {'go': 1})
             self.assertEqual(stats['messages'], 2)
             self.assertEqual(stats['subagent_chats'], 1)
             self.assertEqual(stats['tool_calls'], {'main': 1})
             self.assertEqual(stats['main_compactions'], 1)
-            self.assertEqual((out / 'phrases.png').exists(), enabled)
+            self.assertTrue((out / 'phrases.png').exists())
             self.assertEqual(stats['weekday_hours'][4][19], 2)
             self.assertEqual(stats['months'][2], 2)
-            self.assertEqual(stats['workspaces'], 1)
+            self.assertEqual(stats['projects'], 1)
+            self.assertEqual(stats['sessions_with_project'], 1)
 
     def test_pricing_per_response_and_partial_coverage(self):
         a = wrapped.Activity(2026)
@@ -198,6 +201,117 @@ class WrappedTest(unittest.TestCase):
             for ru in (True, False):
                 wrapped.record_card(stats, ru)
 
+    def test_swearing_counts_messages_not_words(self):
+        path = self.rollout('chat', [])
+        user = {'type': 'user_message', 'message': 'блядь fuck!'}
+        agent = {'type': 'agent_message', 'message': 'fuck'}
+        events = [('event_msg', user), ('turn_context', {'model': 'gpt-5.4'}), ('event_msg', agent),
+                  ('turn_context', {'model': 'gpt-6.1-sol'}), ('event_msg', user), ('event_msg', user),
+                  ('event_msg', agent), ('event_msg', dict(user, message='страхуй `fuck`\n> блять'))]
+        with path.open('a', encoding='utf-8') as stream:
+            for kind, data in events:
+                stream.write(json.dumps({'type': kind, 'timestamp': '2026-03-20T14:00:00', 'payload': data})+'\n')
+        s = wrapped.collect(self.home, 2026)[0].summary()
+        self.assertEqual(s['swearing'], {'checked': 4, 'flagged': 3, 'percent': 75})
+        self.assertIsNone(wrapped.swear_rate(0, 0))
+        self.assertNotIn('блядь', str(s))
+        self.assertNotIn('fuck', str(s))
+
+    def test_all_sources_and_bb_mirrors(self):
+        when = '2026-01-03T02:00:00'
+        ms = int(datetime.fromisoformat(when).timestamp()*1000)
+        project = self.root / 'private folder'
+        self.rollout('native', [(when, {'type': 'user_message'})], cwd=str(project))
+
+        def write(name, *rows):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf-8')
+
+        def store(name, script):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(target)) as db:
+                db.executescript(script)
+
+        claude = {'type': 'user', 'timestamp': when, 'message': {'content': 'private'}, 'cwd': str(project) + '/.'}
+        write('.claude/projects/a/1.jsonl', claude, dict(claude, isSidechain=True),
+              dict(claude, message={'content': [{'type': 'tool_result'}]}))
+        pi = {'type': 'message', 'message': {'role': 'user', 'timestamp': ms}, 'id': 'a'}
+        answer = {'type': 'message', 'message': {'timestamp': ms, 'role': 'assistant', 'model': 'gpt-5.4',
+                  'provider': 'openai', 'responseId': 'common-id', 'usage': {'input': 20, 'cacheRead': 40, 'output': 10}}}
+        write('.pi/agent/sessions/p/1.jsonl', {'type': 'session', 'cwd': str(self.root / 'other')}, pi, answer)
+        write('.bb/plugins/provider-pi/bridge-data/sessions/pi-1.jsonl', pi, pi, answer)
+        write('.copilot/session-state/1/events.jsonl', {'type': 'user.message', 'timestamp': when})
+        write('.gemini/tmp/a/chats/session-1.json', {'messages': [{'type': 'user', 'timestamp': when}]})
+        write('Code/User/workspaceStorage/1/workspace.json', {'folder': project.as_uri()})
+        write('Code/User/workspaceStorage/1/chatSessions/c.json', {'requests': [{'timestamp': ms}]})
+        store('Cursor/User/globalStorage/state.vscdb', '''CREATE TABLE cursorDiskKV(key, value);
+              INSERT INTO cursorDiskKV VALUES ('bubbleId:t:1', '{"type":1,"createdAt":"2026-01-03T02:00:00"}');''')
+        store('.local/share/opencode/opencode.db', '''CREATE TABLE message(session_id,time_created,id,data);
+              CREATE TABLE session(id,parent_id); INSERT INTO session VALUES ('a',NULL);
+              INSERT INTO message VALUES ('a',1767427200000,'key','{"role":"user"}');''')
+        store('.bb/bb.db', '''CREATE TABLE threads(id,provider_id,deleted_at,environment_id);
+              CREATE TABLE events(thread_id,provider_thread_id,created_at,id,type,data);
+              CREATE TABLE environments(id,project_id,path,is_worktree);
+              INSERT INTO threads VALUES ('a','codex',NULL,NULL),('b','pi',NULL,'worktree');
+              INSERT INTO events VALUES ('a','native',1767427200000,'1','client/turn/requested','{"initiator":"user"}'),
+                ('b','pi-1',1767427200000,'2','client/turn/requested','{"initiator":"user"}'),
+                ('b','pi-1',1767427200000,'3','client/turn/requested','{"initiator":"system"}');''')
+        with closing(sqlite3.connect(self.root / '.bb/bb.db')) as db:
+            db.executemany('INSERT INTO environments VALUES(?,?,?,?)', [
+                ('main', 'private-id', str(project), 0), ('worktree', 'private-id', str(self.root / 'branch'), 1)])
+            db.commit()
+        with patch.object(wrapped, 'desktop_data', return_value=self.root):
+            a, source = wrapped.collect_all(self.home, 2026, user_home=self.root)
+        stats = a.summary()
+        stats['source'] = source
+        self.assertEqual(stats['unavailable'], [])
+        self.assertEqual((stats['messages'], stats['sessions']), (9, 9))
+        self.assertEqual(stats['swearing']['checked'], 1)
+        self.assertEqual((stats['projects'], stats['sessions_with_project']), (2, 5))
+        self.assertEqual(stats['sources']['BB']['projects'], 1)
+        self.assertIsNone(stats['sources']['Cursor']['projects'])
+        self.assertEqual(stats['sources']['BB']['messages'], 1)
+        self.assertEqual(stats['api_equivalent']['priced_tokens'], 70)
+        self.assertEqual(stats['tokens']['cached_input_tokens'], 40)
+        self.assertNotIn('private', str(stats))
+        for ru in (True, False):
+            stats['title'] = wrapped.badge(stats, ru)[0]
+            self.assertIn('sources', dict(wrapped.deck(a, stats, ru)))
+            self.assertIn('Cursor', wrapped.report(stats, {}, ru))
+
+    def test_cursor_metadata_only_and_ambiguous_slugs(self):
+        a = wrapped.Activity(2026)
+        projects = self.root / 'projects'
+        storage = self.root / 'storage'
+        for i, name in enumerate(('private name', 'a-b', 'a b')):
+            folder = self.root / name
+            metadata = storage / str(i) / 'workspace.json'
+            metadata.parent.mkdir(parents=True)
+            metadata.write_text(json.dumps({'folder': folder.as_uri()}), encoding='utf-8')
+            slug = re.sub('[^a-zA-Z0-9]+', '-', os.path.normcase(str(folder)).strip('/\\'))
+            transcript = projects / slug / 'agent-transcripts' / f'{i}.jsonl'
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            transcript.write_bytes(b'not a log')
+            a.add(datetime(2026, 3, 5), str(i))
+        wrapped.cursor_workspaces(storage, projects, a)
+        self.assertEqual(a.project_counts(), {'projects': 1, 'sessions_with_project': 1})
+        self.assertNotIn('private', str(a.summary()))
+
+    def test_project_coverage(self):
+        a = wrapped.Activity(2026)
+        when = datetime(2026, 5, 6)
+        for path in (None, '', str(Path.home()), 'relative', self.root.anchor, 'file://external/path'):
+            a.add(when, 'unknown', cwd=path)
+        self.assertIsNone(a.summary()['projects'])
+        for folder in ('one', 'two'):
+            a.add(when, folder, cwd=str(self.root / folder / 'same-name'))
+        a.add(when, 'one', cwd=str(self.root / 'changed'))
+        a.add(when.replace(year=2025), 'old', cwd=str(self.root / 'old'))
+        self.assertEqual(a.project_counts(), {'projects': 2, 'sessions_with_project': 2})
+        self.assertNotIn('same-name', str(a.summary()))
+
     def test_sparse_history_and_concurrency(self):
         self.rollout('tiny', [('2026-02-01T10:00:00', {'type': 'user_message'})])
         result = self.cli()
@@ -217,24 +331,27 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(wrapped.local_time('2026-01-03T00:00:00Z'),
                          wrapped.local_time('2026-01-03T02:00:00+02:00'))
 
-    def cli(self, *args):
-        return subprocess.run([sys.executable, '-I', '-S', wrapped.__file__, '--year', '2026',
-                               '--home', str(self.home), *args], cwd=self.root, capture_output=True, check=False)
+    def cli(self, lang='en'):
+        script = self.root / f'wrapped_{lang}.py'
+        script.write_bytes(Path(wrapped.__file__).read_bytes())
+        env = dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root), CODEX_HOME=str(self.home),
+                   APPDATA=str(self.root), XDG_CONFIG_HOME=str(self.root))
+        return subprocess.run([sys.executable, '-I', '-S', str(script)], env=env,
+                              cwd=self.root, capture_output=True, check=False)
 
     def test_cli_no_data_and_demo(self):
         empty = self.cli()
         self.assertNotEqual(empty.returncode, 0)
-        self.assertEqual(list(self.root.iterdir()), [self.home])
+        self.assertFalse(list(self.root.glob('codex-wrapped-*')))
         for lang in ('en', 'ru'):
-            result = self.cli('--demo', '--lang', lang)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            out = self.root / result.stdout.decode().strip()
+            with patch.object(wrapped.tempfile, 'mkdtemp', return_value=str(self.root)):
+                out = wrapped.render(wrapped.demo(2026), 'demo', lang == 'ru')
             stats = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
             self.assertEqual(stats['source'], 'demo')
-            self.assertEqual(len(stats['cards']), 8)
-            self.assertEqual({p.name for p in out.iterdir()}, {'summary.json', 'index.html', *stats['cards']})
+            self.assertEqual(len(stats['cards']), 10)
+            self.assertEqual({p.name for p in out.glob('*.png')}, set(stats['cards']))
             page = (out / 'index.html').read_text(encoding='utf-8')
-            self.assertEqual(page.count('download="'), 8)
+            self.assertEqual(page.count('download="'), 10)
             self.assertIn(f'lang="{lang}"', page)
             self.assertNotIn('<script', page)
             for png in out.glob('*.png'):
