@@ -201,6 +201,38 @@ class WrappedTest(unittest.TestCase):
             for ru in (True, False):
                 wrapped.record_card(stats, ru)
 
+    def test_followups_are_later_user_messages_in_the_same_chat(self):
+        a, b = wrapped.Activity(2026), wrapped.Activity(2026)
+        for minute, text in [(9, 'private'), (3, '.'), (4, 'да'), (4, '.'), (9, 'спасибо'), (1, '.')]:
+            a.add(datetime(2026, 2, 1, 13, minute), 'private-chat', language=wrapped.language_stats(text))
+        a.add(datetime(2026, 2, 1, 13, 10), 'different')
+        a.add(datetime(2027, 1, 1), 'private-chat')
+        b.add(datetime(2026, 2, 1, 13, 12), 'private-chat')
+        combined = wrapped.Activity(2026)
+        combined.merge('Codex', a)
+        combined.merge('Pi', b)
+        material = combined.summary()['roast_material']
+        followups = material['same_chat_user_followups']
+        self.assertEqual(followups['.'], {'sent': 3, 'followed_up': 3, 'within_5_min': 3, 'max_later_messages': 5})
+        self.assertEqual(followups['спасибо']['followed_up'], 0)
+        self.assertEqual(material['single_message_chats'], 2)
+        self.assertNotIn('private', str(material))
+        self.assertIn('5 сообщений', wrapped.roast(combined.summary(), True))
+        self.assertIn('5 more messages', wrapped.roast(combined.summary(), False))
+
+    def test_nights_require_same_chat_and_count_once(self):
+        a = wrapped.Activity(2026)
+        for day in (1, 2, 3):
+            for chat in ('alpha', 'beta'):
+                a.add(datetime(2026, 1, day+1, 0, 30), chat)
+                a.add(datetime(2026, 1, day, 23, 30), chat)
+        a.add(datetime(2026, 1, 4, 23, 29), 'alpha')
+        a.add(datetime(2026, 1, 5, 0, 30), 'alpha')
+        a.add(datetime(2026, 1, 4, 23, 59), 'other')
+        s = a.summary()
+        self.assertEqual(s['roast_material']['nights_crossing_midnight_same_chat_within_1h'], 3)
+        self.assertIn('3 nights', wrapped.roast(s, False))
+
     def test_swearing_counts_messages_not_words(self):
         path = self.rollout('chat', [])
         user = {'type': 'user_message', 'message': 'блядь fuck!'}

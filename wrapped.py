@@ -137,6 +137,7 @@ class Activity:
         self.days = Counter()
         self.hours = Counter()
         self.sessions = Counter()
+        self.timeline = {}
         self.seen = set()
         self.skipped = 0
         self.heat = Counter()
@@ -166,6 +167,7 @@ class Activity:
         for counter in ('days', 'hours', 'heat', 'usage', 'models', 'costs'):
             getattr(self, counter).update(getattr(part, counter))
         self.sessions.update({(name, tid): n for tid, n in part.sessions.items()})
+        self.timeline.update({(name, tid): events for tid, events in part.timeline.items()})
         self.project_by_session.update({(name, tid): key for tid, key in part.project_by_session.items()})
         self.priced_tokens += part.priced_tokens
         self.responses.update(part.responses)
@@ -191,12 +193,41 @@ class Activity:
             project = project_key(cwd)
             if project:
                 self.project_by_session[thread] = project
+        phrase = None
         if language is not None:
             phrase, hit = language
             self.checked += 1
             self.flagged += int(hit)
             if phrase in PHRASES:
                 self.phrases[phrase] += 1
+        signoff = phrase if phrase in ('.', 'спасибо', 'thanks') else None
+        self.timeline.setdefault(thread, []).append((when, signoff))
+
+    def roast_material(self):
+        # Files and SQLite keys need not be chronological. Only strictly later
+        # user messages in this same source and chat count as a follow-up.
+        followups = {}
+        nights = set()
+        for events in self.timeline.values():
+            ordered = sorted(events, key=lambda e: e[0], reverse=True)
+            later = previous = None
+            remaining = 0
+            for i, (when, phrase) in enumerate(ordered):
+                if previous != when:
+                    later, previous, remaining = previous, when, i
+                if later and when.date() != later.date() and later - when <= timedelta(hours=1):
+                    nights.add(when.date())
+                if phrase:
+                    counts = followups.setdefault(phrase, {'sent': 0, 'followed_up': 0, 'within_5_min': 0,
+                                                            'max_later_messages': 0})
+                    counts['sent'] += 1
+                    if later:
+                        counts['followed_up'] += 1
+                        counts['within_5_min'] += int(later - when <= timedelta(minutes=5))
+                        counts['max_later_messages'] = max(counts['max_later_messages'], remaining)
+        return {'same_chat_user_followups': followups, 'nights_crossing_midnight_same_chat_within_1h': len(nights),
+                'single_message_chats': sum(count == 1 for count in self.sessions.values()),
+                'messages_06_to_noon': sum(self.hours[h] for h in range(6, 12))}
 
     def token_record(self, payload, model):
         rid = payload.get('response_id')
@@ -250,6 +281,7 @@ class Activity:
             'api_equivalent': self.estimate(),
             'sources': self.sources, 'unavailable': self.unavailable,
             'swearing': swear_rate(self.checked, self.flagged),
+            'roast_material': self.roast_material(),
             'codex_only_metrics': ['peak_parallel_chats', 'subagent_chats', 'tool_calls',
                                    'main_compactions', 'max_compactions_in_chat'],
             'year': self.year, 'first': str(days[0]), 'last': str(days[-1]),
@@ -1048,15 +1080,19 @@ def metric_card(s, value, headline, rows, color=LIME, fraction=None):
     return p
 
 
-def daily_label(count, ru):
-    if not ru:
-        return 'MESSAGE IN ONE DAY' if count == 1 else 'MESSAGES IN ONE DAY'
+def ru_messages(count):
     if not 11 <= count % 100 <= 14:
         if count % 10 == 1:
-            return 'СООБЩЕНИЕ ЗА ДЕНЬ'
+            return 'сообщение'
         if count % 10 in (2, 3, 4):
-            return 'СООБЩЕНИЯ ЗА ДЕНЬ'
-    return 'СООБЩЕНИЙ ЗА ДЕНЬ'
+            return 'сообщения'
+    return 'сообщений'
+
+
+def daily_label(count, ru):
+    if ru:
+        return ru_messages(count).upper() + ' ЗА ДЕНЬ'
+    return 'MESSAGE IN ONE DAY' if count == 1 else 'MESSAGES IN ONE DAY'
 
 
 def record_card(s, ru):
@@ -1187,12 +1223,51 @@ def deck(a, s, ru):
         yield 'tokens', token_card(s, ru)
 
 
+def signoff_roast(endings, ru):
+    dot = endings.get('.')
+    if dot and dot['max_later_messages'] >= 5:
+        more, sent, back = dot['max_later_messages'], dot['sent'], dot['followed_up']
+        if ru:
+            lead = (f'В {back} случаях из {sent} после «.» ты снова писал в тот же чат. '
+                    'После одной такой точки ты отправил' if back >= 2 else 'Ты отправил в чат «.», а потом туда же —')
+            return f'{lead} ещё {more} {ru_messages(more)}. Вообще-то это запятая.'
+        return (f'You came back to the same chat after {back} of your {sent} full stops. '
+                f'One of them was followed by {more} more messages from you. That’s a comma.')
+    for key in ('спасибо', 'thanks'):
+        thanks = endings.get(key)
+        if thanks and thanks['within_5_min'] >= 2:
+            fast, sent = thanks['within_5_min'], thanks['sent']
+            return (f'После «{key}» ты в {fast} случаях из {sent} снова писал в тот же чат в течение пяти минут. '
+                    'Похоже, это у тебя вежливая форма «и ещё».' if ru else
+                    f'After {fast} of your {sent} “{key}” messages, you were back in the same chat within five minutes. '
+                    'That’s a very polite way to say “and another thing”.')
+    return None
+
+
 def roast(s, ru):
     n, chats, hour = s['messages'], s['sessions'], s['peak_hour']
-    if s['phrases'] and s['phrases'].get('.'):
-        count = s['phrases']['.']
-        return (f'Сообщений из одной точки: {count}. Вот что значит довести промпт-инжиниринг до минимализма.' if ru else
-                f'You sent a single period {count} times. Prompt engineering has reached its theoretical minimum.')
+    material = s['roast_material']
+    signoff = signoff_roast(material['same_chat_user_followups'], ru)
+    if signoff:
+        return signoff
+    nights = material['nights_crossing_midnight_same_chat_within_1h']
+    if nights >= 3:
+        return (f'Сколько раз ты писал в один чат по обе стороны полуночи с перерывом не больше часа? {nights}. '
+                'Календарь переключает контекст чаще тебя.' if ru else
+                f'On {nights} nights you messaged the same chat on both sides of midnight, at most an hour apart. '
+                'Even the calendar switches context more often than you do.')
+    morning, peak = material['messages_06_to_noon'], s['hours'][hour]
+    if morning and hour >= 20 and peak > morning:
+        return (f'На {hour}:00–{hour}:59 пришлось больше сообщений, чем на всё утро с шести до полудня: '
+                f'{peak} против {morning}. Доброе утро, кстати.' if ru else
+                f'You sent more messages from {hour}:00 to {hour}:59 than from 6 AM to noon: '
+                f'{peak} vs. {morning}. Good morning, by the way.')
+    singles, most = material['single_message_chats'], s['max_messages_in_chat']
+    if singles >= 5 and most > singles:
+        return (f'Чатов, где тебе хватило одного сообщения: {singles}. А в одном чате их было {most}. '
+                'Вот туда и ушли все сэкономленные слова.' if ru else
+                f'You sent just one message in each of {singles} chats. Then there’s the chat with {most}. '
+                'So that’s where all those saved words went.')
     if s['weekend'] / n >= .35:
         return (f'В выходные ты отправил {s["weekend"]} из {n} сообщений. Хорошо, что хоть у календаря пятидневка.' if ru else
                 f'{s["weekend"]} of your {n} messages landed on weekends. At least the calendar gets two days off.')
