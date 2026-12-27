@@ -4,19 +4,42 @@
 
 <a name="мои-карточки-и-прожарка"></a>
 <p align="center">
-  <img src="examples/nikita/01-wrapped.png" width="32%" alt="Босс выходных: 5 767 сообщений, 780 сессий, 43+ проекта">
-  <img src="examples/nikita/02-rhythm.png" width="32%" alt="Пик сообщений в 23:00, самый активный день — воскресенье">
-  <img src="examples/nikita/03-weekend.png" width="32%" alt="36% сообщений пришлось на выходные">
-</p>
-<p align="center">
-  <img src="examples/nikita/04-record.png" width="32%" alt="Рекорд: 253 сообщения за воскресенье, 8 ноября">
-  <img src="examples/nikita/05-phrases.png" width="32%" alt="Написал «да» 60 раз, «давай» — 15, «продолжи» — 3">
-  <img src="examples/nikita/06-swearing.png" width="32%" alt="Мат нашёлся в 12 из 5 761 проверенного сообщения">
-</p>
-<p align="center">
-  <img src="examples/nikita/07-agents.png" width="32%" alt="529 сессий субагентов, до 6 чатов параллельно">
-  <img src="examples/nikita/08-tools.png" width="32%" alt="90 262 операции в Codex, из них 19 251 у субагентов">
-  <img src="examples/nikita/09-tokens.png" width="32%" alt="Эквивалент по ценам API — 3 434 доллара, не сумма платежей">
+  <a href="examples/nikita/01-wrapped.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/01-wrapped.png" width="30%">
+    <img src="examples/nikita/01-wrapped.png" align="left" width="31.5%" alt="Босс выходных: 5 767 сообщений, 780 сессий, 43+ проекта">
+  </picture></a>
+  <a href="examples/nikita/02-rhythm.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/02-rhythm.png" width="30%">
+    <img src="examples/nikita/02-rhythm.png" width="15.4%" alt="Пик сообщений в 23:00, самый активный день — воскресенье">
+  </picture></a>
+  <a href="examples/nikita/03-weekend.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/03-weekend.png" width="30%">
+    <img src="examples/nikita/03-weekend.png" width="15.4%" alt="36% сообщений пришлось на выходные">
+  </picture></a>
+  <a href="examples/nikita/04-record.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/04-record.png" width="30%">
+    <img src="examples/nikita/04-record.png" width="15.4%" alt="Рекорд: 253 сообщения за воскресенье, 8 ноября">
+  </picture></a>
+  <a href="examples/nikita/05-phrases.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/05-phrases.png" width="30%">
+    <img src="examples/nikita/05-phrases.png" width="15.4%" alt="Короткие сообщения: «да» — 60, одна точка — 24, «давай» — 15, «продолжи» — 3">
+  </picture></a>
+  <a href="examples/nikita/06-swearing.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/06-swearing.png" width="30%">
+    <img src="examples/nikita/06-swearing.png" width="15.4%" alt="Мат нашёлся в 12 из 5 761 проверенного сообщения">
+  </picture></a>
+  <a href="examples/nikita/07-agents.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/07-agents.png" width="30%">
+    <img src="examples/nikita/07-agents.png" width="15.4%" alt="529 сессий субагентов, до 6 чатов параллельно">
+  </picture></a>
+  <a href="examples/nikita/08-tools.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/08-tools.png" width="30%">
+    <img src="examples/nikita/08-tools.png" width="15.4%" alt="90 262 операции в Codex, из них 19 251 у субагентов">
+  </picture></a>
+  <a href="examples/nikita/09-tokens.png"><picture>
+    <source media="(max-width: 959px)" srcset="examples/nikita/09-tokens.png" width="30%">
+    <img src="examples/nikita/09-tokens.png" width="15.4%" alt="Эквивалент по ценам API — 3 434 доллара, не сумма платежей">
+  </picture></a>
 </p>
 
 > Никита, ты столько лет занимаешься асинхронным Python, что к концу 2026 года сам стал event loop.
@@ -37,11 +60,11 @@
 
 ## English
 
-Copy this prompt into a coding agent with terminal access. The [script](https://github.com/Lancetnik/vibe-wrapped/blob/ed6e520d00f132d588556d63ceb31a3be0abf263/wrapped.py) requires Python 3.9+. If it fails, the agent may analyze local session files directly.
+Copy this prompt into a coding agent with terminal access. The [script](https://github.com/Lancetnik/vibe-wrapped/blob/2b3153b1e86aaa5e2d7c51a15b7a2a41cee21806/wrapped.py) requires Python 3.9+. If it fails, the agent may analyze local session files directly.
 
 ```text
 Make my Vibe Wrapped 2026 across coding agents. Download this script as wrapped_en.py and run it locally:
-https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/ed6e520d00f132d588556d63ceb31a3be0abf263/wrapped.py
+https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/2b3153b1e86aaa5e2d7c51a15b7a2a41cee21806/wrapped.py
 
 If it fails, calculate the stats yourself from local sessions. Keep raw logs private and project names out of the results.
 
@@ -51,11 +74,11 @@ Based on the stats and everything you know about me, give me a good-natured roas
 
 ## RU
 
-Вставь промпт в агента с доступом к терминалу. Для [скрипта](https://github.com/Lancetnik/vibe-wrapped/blob/ed6e520d00f132d588556d63ceb31a3be0abf263/wrapped.py) нужен Python 3.9+. Если он не сработает, агент может сам проанализировать локальную историю сессий.
+Вставь промпт в агента с доступом к терминалу. Для [скрипта](https://github.com/Lancetnik/vibe-wrapped/blob/2b3153b1e86aaa5e2d7c51a15b7a2a41cee21806/wrapped.py) нужен Python 3.9+. Если он не сработает, агент может сам проанализировать локальную историю сессий.
 
 ```text
 Подведи мои итоги 2026 года с ИИ-агентами. Скачай скрипт как wrapped_ru.py и запусти локально:
-https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/ed6e520d00f132d588556d63ceb31a3be0abf263/wrapped.py
+https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/2b3153b1e86aaa5e2d7c51a15b7a2a41cee21806/wrapped.py
 
 Если скрипт не сработает, посчитай статистику сам по локальным сессиям. Не выгружай логи и не раскрывай названия проектов.
 
@@ -69,6 +92,8 @@ https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/ed6e520d00f132d588556d6
 
 На карточках выше — моя история из Codex, Cursor, BB и Pi. За июль–сентябрь записей не нашлось. На обложке «43+» означает, что нашлось 43 разных рабочих папки, а для части сессий папка неизвестна. Совпадающие пути у разных агентов считаются один раз.
 
+На карточке «Частые реплики» скрипт считает целые сообщения из короткого списка, а не отдельные слова. «Да!» засчитывается как «да», а «да, продолжай» — нет. Ещё 24 раза я отправил одну точку.
+
 Параллельные чаты, сабагенты и операции с инструментами посчитаны только для Codex. А вот [чем я занимаю сабагентов в реальности](https://t.me/fastnewsdev/443): прошу одного перечитать мою переписку с другим и найти, что тот потерял, пока писал спеку и тикеты.
 
 ## How it works
@@ -79,12 +104,12 @@ The script checks known local stores, not your whole disk. It supports **Codex**
 
 - **Sessions** are conversations with at least one recorded user input. Codex prefers `thread_history_*.sqlite` and `state_*.sqlite` in `CODEX_HOME` or `~/.codex`, with a fallback to active and archived rollouts. BB counts user-initiated requests and skips recognized Codex/Claude mirrors. Linked BB Pi files supply usage only.
 - **Projects** are estimated from the first known local working folder per session. Matching normalized paths count once across agents. Home and filesystem roots are excluded. BB worktrees use a known main folder when possible. Older Cursor chats can be matched by transcript filename and a unique workspace folder slug. Different checkouts or subfolders can still count separately. `sessions_with_project` shows coverage. A `+` on the cover indicates missing mappings; with no mappings, the cover shows active days instead.
-- **Language** is matched locally against small fixed Russian and English dictionaries. Swearing is an approximation: one or more matches count once per user message, divided by user messages with readable text. This does not measure anger. Only counts and allowlisted short phrases are exported.
+- **Language** is matched locally against small fixed Russian and English dictionaries. Swearing is an approximation: one or more matches count once per user message, divided by user messages with readable text. This does not measure anger. Short replies match a fixed list of whole messages: “Yes!” counts as “yes”, but “yes, go on” does not. Only counts and allowlisted short phrases are exported.
 - **Roast material** includes how often you followed a single period or a thank-you with another message in the same chat, the most messages you sent after one such sign-off, and nights you messaged the same chat on either side of midnight within an hour. Only counts from the observed year are exported, not timelines or chat IDs.
 - **Tools, parallelism, subagents and compactions** cover Codex only. Operations include attempts and waits. Parallelism uses overlapping completed turns, not hours worked.
 - **Tokens** use unique Codex `token_usage_record` responses and available Pi usage, including linked BB Pi sessions. Cached input and reasoning are subsets, not extra tokens. **API equivalent** estimates what recorded tokens with known rates would cost at [OpenAI Standard text prices](https://developers.openai.com/api/docs/pricing) as of 2026-12-27. It accounts for cached input and applicable long-context rates per response. Not a bill or subscription cost. Unknown model names are grouped as `other`.
 
-For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/ed6e520d00f132d588556d63ceb31a3be0abf263/wrapped.py) in a private writable folder. Run `python3 -I -S wrapped_en.py` for English or `python3 -I -S wrapped_ru.py` for Russian, saving the file under the corresponding name. Each run creates a new `vibe-wrapped-2026-*` folder:
+For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/2b3153b1e86aaa5e2d7c51a15b7a2a41cee21806/wrapped.py) in a private writable folder. Run `python3 -I -S wrapped_en.py` for English or `python3 -I -S wrapped_ru.py` for Russian, saving the file under the corresponding name. Each run creates a new `vibe-wrapped-2026-*` folder:
 
 - **`index.html`** — self-contained report, one-liner, charts and embedded gallery. The personalized roast is written in chat only.
 - **1080 × 1350 PNGs** — pick the cards you want to share. Only the optional closing card (`credits.png`) carries the project and channel links.
