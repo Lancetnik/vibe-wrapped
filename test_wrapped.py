@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import re
@@ -18,15 +17,15 @@ import wrapped
 
 
 class PromptTest(unittest.TestCase):
-    def test_published_prompts_match_script(self):
-        script = Path(wrapped.__file__)
-        digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        readme = script.with_name('README.md').read_text(encoding='utf-8')
+    def test_published_prompts_link_same_generator(self):
+        readme = Path(wrapped.__file__).with_name('README.md').read_text(encoding='utf-8')
         prompts = re.findall(r'```text\n(.*?)```', readme, re.DOTALL)
         self.assertEqual(len(prompts), 2)
+        url = r'https://raw\.githubusercontent\.com/Lancetnik/codex-wrapped/[a-f0-9]{40}/wrapped\.py'
+        self.assertRegex(prompts[0], url)
+        self.assertEqual(re.findall(url, prompts[0]), re.findall(url, prompts[1]))
         for lang, prompt in [('en', prompts[0]), ('ru', prompts[1])]:
-            self.assertRegex(prompt, r'https://raw\.githubusercontent\.com/Lancetnik/codex-wrapped/[a-f0-9]{40}/wrapped\.py')
-            self.assertIn(digest, prompt)
+            self.assertNotIn('SHA-256', prompt)
             self.assertIn(f'wrapped_{lang}.py', prompt)
             self.assertNotIn('--', prompt)
 

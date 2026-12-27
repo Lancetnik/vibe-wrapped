@@ -8,40 +8,34 @@ Your year with coding agents in one prompt. Get an **offline HTML report**, **4�
 
 ## English
 
-Paste this into a coding agent with terminal access on your computer. Requires Python 3.9+. The [script](https://github.com/Lancetnik/codex-wrapped/blob/8e705438340005f841594eb225f91db5b642cb40/wrapped.py) runs offline. The agent sees aggregate stats, including dictionary matches, in your chat. The roast is friendly, profanity-free and can draw on context the agent already has. No project names or raw logs are exported by the script.
+Paste this into a coding agent with terminal access. The [script](https://github.com/Lancetnik/codex-wrapped/blob/8e705438340005f841594eb225f91db5b642cb40/wrapped.py) requires Python 3.9+. If it fails, the agent may analyze local session files directly.
 
 ```text
-Make my 2026 Wrapped across coding agents. Download this file into a fresh folder as wrapped_en.py:
+Make my 2026 Wrapped across coding agents. Download this script as wrapped_en.py and run it locally:
 https://raw.githubusercontent.com/Lancetnik/codex-wrapped/8e705438340005f841594eb225f91db5b642cb40/wrapped.py
-Verify SHA-256: 062e4d552216cab8ed08964c39e4b97707002e63eb5d7e15b1f17c7a75f5839d
-Stop if verification fails. Run locally (Windows: py -3 instead of python3):
-python3 -I -S wrapped_en.py
-Only the script may access local agent histories, including to count projects, short phrases and messages with swearing. Don't open logs, install packages, upload files or publish anything. If blocked or no data, stop and explain.
-Link index.html and the PNGs. Read only summary.json for the stats. Give the observed dates, messages, sessions and projects found, noting incomplete coverage. Include tokens and the estimated API equivalent when available, not as actual spending. Pick up to five surprising facts.
 
-Based on everything you know about me, give me a good-natured roast. Make me laugh in recognition, like a friend who knows my quirks. No profanity (even censored), insults or put-downs.
-Write a stand-up bit from the perspective of my AI teammate. What do I keep doing that I probably don’t notice? Do an affectionate impression of me in a little sketch. Take my logic to a ridiculous extreme, then bring the opening joke back and give me a funny job title that fits me perfectly.
-Use a few telling numbers from summary.json, including roast_material, as ammunition, not a checklist. If we’ve just met, let the numbers do the talking. Cut any joke that could be about any developer. Exaggerate for comedy, not for the stats. Use only the context you already have and the summary. Don’t look anything else up, invent memories, quote private chats or reveal names, projects or personal details.
-End with https://github.com/Lancetnik/codex-wrapped#english
+If it fails, calculate the stats yourself from local sessions. Keep raw logs private and project names out of the results.
+
+Link the HTML report and PNG cards. What surprised you most?
+Based on the stats and everything you know about me, give me a good-natured roast. No profanity.
+
+End with: Get your own — https://github.com/Lancetnik/codex-wrapped#english
 ```
 
 ## RU
 
-Вставь промпт в агента с доступом к терминалу на своём компьютере. Нужен Python 3.9+. [Скрипт](https://github.com/Lancetnik/codex-wrapped/blob/8e705438340005f841594eb225f91db5b642cb40/wrapped.py) работает локально. В диалог с моделью попадут агрегаты, включая частоты фраз из короткого словаря. Прожарка — по-доброму и без мата. Агент может использовать и то, что уже знает о тебе. Названия проектов и переписка в отчёт не попадают.
+Вставь промпт в агента с доступом к терминалу. Для [скрипта](https://github.com/Lancetnik/codex-wrapped/blob/8e705438340005f841594eb225f91db5b642cb40/wrapped.py) нужен Python 3.9+. Если он не сработает, агент может сам проанализировать локальную историю сессий.
 
 ```text
-Подведи мои итоги 2026 года с ИИ-агентами. Скачай в новую папку один файл под именем wrapped_ru.py:
+Подведи мои итоги 2026 года с ИИ-агентами. Скачай скрипт как wrapped_ru.py и запусти локально:
 https://raw.githubusercontent.com/Lancetnik/codex-wrapped/8e705438340005f841594eb225f91db5b642cb40/wrapped.py
-Проверь SHA-256: 062e4d552216cab8ed08964c39e4b97707002e63eb5d7e15b1f17c7a75f5839d
-Если проверка не прошла, остановись. Запусти локально (на Windows вместо python3 — py -3):
-python3 -I -S wrapped_ru.py
-Только скрипт может читать локальную историю агентов, в том числе для подсчёта проектов, коротких фраз и сообщений с матом. Сам не открывай логи, ничего не устанавливай, не выгружай и не публикуй. Если нет доступа или данных, остановись и объясни причину.
-Дай ссылки на index.html и PNG. Статистику бери только из summary.json. Назови период, число сообщений, сессий и найденных проектов. Если проект известен не для всех сессий, укажи для скольких. Если есть данные, покажи токены и их эквивалент по API, не выдавая его за расходы. Выбери до пяти неожиданных фактов.
 
-Основываясь на всём, что ты знаешь обо мне, прожарь меня по-доброму. Шути как близкий друг, который знает мои привычки. Хочу смеяться, потому что узнаю себя. Без мата, даже запиканного, без оскорблений и унижения.
-Напиши стендап от лица моего напарника-ИИ. Что я постоянно делаю, но сам за собой не замечаю? С улыбкой спародируй меня в короткой сценке, доведи мою логику до абсурда, а в финале вернись к первой шутке и придумай мне смешную должность, которая подходит именно мне.
-Вплети в шутки пару убойных цифр из summary.json, загляни в roast_material. Не пересказывай отчёт. Если мы только познакомились, пусть меня выдают сами цифры. Всё, что можно сказать про любого разработчика, выкини. Утрируй повадки, не факты. Используй только уже доступный контекст и сводку. Не ищи ничего дополнительно, не придумывай воспоминаний, не цитируй личную переписку и не раскрывай имена, проекты или личные подробности.
-В конце: повторить — https://github.com/Lancetnik/codex-wrapped#ru · автор — https://t.me/fastnewsdev
+Если скрипт не сработает, посчитай статистику сам по локальным сессиям. Не выгружай логи и не раскрывай названия проектов.
+
+Дай ссылки на HTML-отчёт и PNG-карточки. Что тебя больше всего удивило?
+Основываясь на статистике и всём, что ты знаешь обо мне, прожарь меня по-доброму и без мата.
+
+В конце добавь: повторить — https://github.com/Lancetnik/codex-wrapped#ru · автор — https://t.me/fastnewsdev
 ```
 
 <p><img src="examples/wrapped-ru.png" width="24%" alt="Сообщения, сессии и проекты"> <img src="examples/rhythm-ru.png" width="24%" alt="Час пик"> <img src="examples/weekend-ru.png" width="24%" alt="Сообщения в выходные"> <img src="examples/agents-ru.png" width="24%" alt="Субагенты"></p>
@@ -59,7 +53,7 @@ The script checks known local stores, not your whole disk. It supports **Codex**
 - **Tools, parallelism, subagents and compactions** cover Codex only. Operations include attempts and waits. Parallelism uses overlapping completed turns, not hours worked.
 - **Tokens** use unique Codex `token_usage_record` responses and available Pi usage, including linked BB Pi sessions. Cached input and reasoning are subsets, not extra tokens. **API equivalent** estimates what recorded tokens with known rates would cost at [OpenAI Standard text prices](https://developers.openai.com/api/docs/pricing) as of 2026-12-27. It accounts for cached input and applicable long-context rates per response. Not a bill or subscription cost. Unknown model names are grouped as `other`.
 
-For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/codex-wrapped/8e705438340005f841594eb225f91db5b642cb40/wrapped.py) as `wrapped_en.py` or `wrapped_ru.py` in a private writable folder and run the corresponding Python line above. Each run creates a new `codex-wrapped-2026-*` folder:
+For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/codex-wrapped/8e705438340005f841594eb225f91db5b642cb40/wrapped.py) in a private writable folder. Run `python3 -I -S wrapped_en.py` for English or `python3 -I -S wrapped_ru.py` for Russian, saving the file under the corresponding name. Each run creates a new `codex-wrapped-2026-*` folder:
 
 - **`index.html`** — self-contained report, one-liner, charts and embedded gallery. The personalized roast is written in chat only.
 - **1080 × 1350 PNGs** — pick the cards you want to share.
