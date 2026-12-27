@@ -24,9 +24,38 @@ TOOLS = {'commandExecution', 'fileChange', 'webSearch', 'imageView', 'mcpToolCal
          'collabAgentToolCall', 'sleep'}
 PHRASES = {'да', 'нет', 'ок', 'давай', 'продолжай', 'продолжи', 'что там', 'ну что',
            'спасибо', 'го', 'дальше', 'yes', 'no', 'ok', 'thanks', 'continue', 'go', 'go on', '.', '?'}
-MODELS = {'gpt-5', 'gpt-5-codex', 'gpt-5.1', 'gpt-5.1-codex', 'gpt-5.1-codex-max',
-          'gpt-5.2', 'gpt-5.2-codex', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.4-mini',
-          'gpt-5.5', 'gpt-6', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.3-astra'}
+# https://developers.openai.com/api/docs/pricing — Standard text, USD per million.
+# (uncached input, cached input, output); second tuple only above 272k input.
+RATE_DATE = '2026-12-27'
+RATES = {
+    'gpt-6.3-astra': ((8, .40, 40), (16, .80, 60)),
+    'gpt-6.2-astra': ((8, .40, 40), (16, .80, 60)),
+    'gpt-6-astra': ((10, 1, 50), (20, 2, 75)),
+    'gpt-6.2-sol': ((2, .10, 10), (4, .20, 15)),
+    'gpt-6.1-sol': ((2, .10, 10), (4, .20, 15)),
+    'gpt-6-sol': ((2, .20, 10), (4, .40, 15)),
+    'gpt-6.1-terra': ((1, .05, 5), (2, .10, 7.5)),
+    'gpt-6-luna': ((.10, .01, .50), (.20, .02, .75)),
+    'gpt-5.6-sol': ((5, .50, 30), (10, 1, 45)),
+    'gpt-5.6-terra': ((2, .20, 12), (4, .40, 18)),
+    'gpt-5.6-luna': ((.20, .02, 1.20), (.40, .04, 1.80)),
+    'gpt-5.5': ((5, .50, 30), (10, 1, 45)),
+    'gpt-5.4': ((2.50, .25, 15), (5, .50, 22.50)),
+    'gpt-5.4-mini': ((.75, .075, 4.50),),
+    'gpt-5.4-nano': ((.20, .02, 1.25),),
+    'gpt-5.3-codex': ((1.75, .175, 14),),
+    'gpt-5.2': ((1.75, .175, 14),),
+    'gpt-5.1': ((1.25, .125, 10),),
+}
+MODELS = set(RATES) | {'gpt-5', 'gpt-5-codex', 'gpt-5.1-codex', 'gpt-5.1-codex-max', 'gpt-5.2-codex', 'gpt-6'}
+
+
+def api_cost(model, inputs, cached, outputs):
+    rates = RATES.get(model)
+    if not rates:
+        return None
+    fresh, hit, generated = rates[-1] if inputs > 272_000 else rates[0]
+    return ((inputs - cached) * fresh + cached * hit + outputs * generated) / 1_000_000
 
 
 def phrase_id(item):
@@ -79,6 +108,8 @@ class Activity:
         self.phrases = Counter()
         self.usage = Counter()
         self.models = Counter()
+        self.priced_tokens = 0
+        self.costs = Counter()
         self.responses = set()
         self.rollouts = set()
         self.native = False
@@ -113,7 +144,24 @@ class Activity:
             return
         self.responses.add(rid)
         self.usage.update(counts)
-        self.models[model if isinstance(model, str) and model in MODELS else 'other'] += 1
+        model = model if isinstance(model, str) and model in MODELS else 'other'
+        self.models[model] += 1
+        self.price(model, counts)
+
+    def price(self, model, counts, times=1):
+        inputs, outputs = counts['input_tokens'], counts['output_tokens']
+        amount = api_cost(model, inputs, counts['cached_input_tokens'], outputs)
+        if amount is not None:
+            self.priced_tokens += (inputs + outputs) * times
+            self.costs[model] += amount * times
+
+    def estimate(self):
+        if not self.priced_tokens:
+            return None
+        return {'standard_usd': round(sum(self.costs.values()), 8), 'rate_date': RATE_DATE,
+                'priced_tokens': self.priced_tokens,
+                'unpriced_tokens': self.usage['input_tokens'] + self.usage['output_tokens'] - self.priced_tokens,
+                'usd_by_model': {k: round(v, 8) for k, v in self.costs.items()}}
 
     def summary(self):
         days = sorted(self.days)
@@ -127,7 +175,11 @@ class Activity:
             longest = max(longest, run)
             previous = day
         peak = max(days, key=self.days.__getitem__)
+        monday = peak - timedelta(days=peak.weekday())
+        week = [monday + timedelta(days=i) for i in range(7)]
         return {
+            'peak_week_mon_sun': [self.days[d] if days[0] <= d <= days[-1] else None for d in week],
+            'api_equivalent': self.estimate(),
             'year': self.year, 'first': str(days[0]), 'last': str(days[-1]),
             'messages': total, 'sessions': len(self.sessions), 'active_days': len(days),
             'longest_streak': longest, 'peak_date': str(peak), 'peak_messages': self.days[peak],
@@ -378,9 +430,12 @@ def demo(year, phrases=False):
     activity.peak = 6
     activity.projects.update(range(19))
     activity.compactions.update({i: i % 9 + 1 for i in range(86)})
-    activity.usage.update(input_tokens=3250000000, cached_input_tokens=3022500000,
-                          output_tokens=85000000, reasoning_output_tokens=35000000)
-    activity.models.update({'gpt-5.4': 3278, 'gpt-5.3-codex': 920})
+    for model, repeats in [('gpt-5.4', 15_000), ('gpt-5.3-codex', 5000)]:
+        counts = {'input_tokens': 162500, 'cached_input_tokens': 151125,
+                  'output_tokens': 4250, 'reasoning_output_tokens': 1750}
+        activity.models[model] = repeats
+        activity.usage.update({k: v * repeats for k, v in counts.items()})
+        activity.price(model, counts, repeats)
     if phrases:
         activity.phrases.update({'.': 152, 'ok': 97, 'go': 64})
     return activity
@@ -391,6 +446,7 @@ def demo(year, phrases=False):
 FONT = {
     ' ': '0000000000', '.': '0000600000', ':': '0000360000', '/': '6010080403',
     '-': '0808080808', '+': '08083e0808', '_': '4040404040', '>': '0041221408',
+    '$': '242a7f2a12', '<': '0814224100', ',': '0040300000',
     '?': '0201510906', '%': '6313086463', '#': '147f147f14', '!': '00005f0000',
     '0': '3e5149453e', '1': '00427f4000', '2': '6251494946', '3': '2241494936',
     '4': '1814127f10', '5': '2745454539', '6': '3e49494932', '7': '0101710907',
@@ -447,9 +503,8 @@ class Poster:
 
 def frame(stats, demo_mode):
     p = Poster()
-    p.text(61, 64, 'CODEX WRAPPED', 5)
     if demo_mode:
-        p.text(821, 71, 'DEMO', 3, PINK, 'right')
+        p.text(61, 71, 'DEMO', 3, PINK)
     p.text(1020, 64, stats['year'], 5, LIME, 'right')
     p.text(540, 1260, 'GITHUB.COM/LANCETNIK/CODEX-WRAPPED', 3, '9386bb', 'center')
     return p
@@ -579,6 +634,85 @@ def metric_card(s, value, headline, rows, color=LIME, fraction=None):
     return p
 
 
+def daily_label(count, ru):
+    if not ru:
+        return 'MESSAGE IN ONE DAY' if count == 1 else 'MESSAGES IN ONE DAY'
+    if not 11 <= count % 100 <= 14:
+        if count % 10 == 1:
+            return 'СООБЩЕНИЕ ЗА ДЕНЬ'
+        if count % 10 in (2, 3, 4):
+            return 'СООБЩЕНИЯ ЗА ДЕНЬ'
+    return 'СООБЩЕНИЙ ЗА ДЕНЬ'
+
+
+def record_card(s, ru):
+    p = frame(s, s['source'] == 'demo')
+    day = date.fromisoformat(s['peak_date'])
+    if ru:
+        months = ('ЯНВАРЯ', 'ФЕВРАЛЯ', 'МАРТА', 'АПРЕЛЯ', 'МАЯ', 'ИЮНЯ', 'ИЮЛЯ', 'АВГУСТА',
+                  'СЕНТЯБРЯ', 'ОКТЯБРЯ', 'НОЯБРЯ', 'ДЕКАБРЯ')
+        weekdays = ('ПОНЕДЕЛЬНИК', 'ВТОРНИК', 'СРЕДА', 'ЧЕТВЕРГ', 'ПЯТНИЦА', 'СУББОТА', 'ВОСКРЕСЕНЬЕ')
+        label = f'{day.day} {months[day.month-1]}'
+    else:
+        months = ('JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST',
+                  'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER')
+        weekdays = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
+        label = f'{months[day.month-1]} {day.day}'
+    p.text(540, 151, weekdays[day.weekday()], 6, LILAC, 'center')
+    p.text(540, 236, label, 12, PAPER, 'center')
+    peak = s['peak_messages']
+    p.text(540, 400, peak, min(27, 940 // (6*len(str(peak))-1)), LIME, 'center')
+    p.text(540, 640, daily_label(peak, ru), 6, PAPER, 'center')
+    p.text(540, 791, 'НЕДЕЛЯ РЕКОРДА' if ru else 'RECORD WEEK', 4, LILAC, 'center')
+    names = ('ПН ВТ СР ЧТ ПТ СБ ВС' if ru else 'MON TUE WED THU FRI SAT SUN').split()
+    for i, count in enumerate(s['peak_week_mon_sun']):
+        center = 126 + 138*i
+        selected = i == day.weekday()
+        accent = LIME if selected else LILAC
+        p.text(center, 1146, names[i], 4, accent, 'center')
+        if count is None:
+            p.text(center, 1081, '-', 4, PANEL, 'center')
+            continue
+        h = max(4, round(202 * count / peak))
+        p.box(center-57, 1114-h, 114, h, LIME if selected else PURPLE)
+        p.text(center, 1065-h, count, min(4, 116 // (6*len(str(count))-1)), accent, 'center')
+    return p
+
+
+def usd(value):
+    if value < .01:
+        return '<$0.01'
+    return f'${value:,.2f}'.replace(',', ' ')
+
+
+def token_card(s, ru):
+    u = s['tokens']
+    total = u['input_tokens'] + u['output_tokens']
+    cache = u['cached_input_tokens'] / u['input_tokens'] if u['input_tokens'] else None
+    rows = [('ВХОД' if ru else 'INPUT', u['input_tokens']), ('ВЫХОД' if ru else 'OUTPUT', u['output_tokens']),
+            ('ВХОД ИЗ КЕША' if ru else 'CACHED INPUT', f'{cache:.1%}' if cache is not None else None)]
+    estimate = s['api_equivalent']
+    if not estimate:
+        return metric_card(s, total, 'УЧТЕНО ТОКЕНОВ' if ru else 'RECORDED TOKENS', rows, LILAC, cache)
+    p = frame(s, s['source'] == 'demo')
+    amount = estimate['standard_usd']
+    main = usd(amount) if amount < 100 else f'${amount:,.0f}'
+    p.text(540, 210, main, min(24, 940 // (6*len(main)-1)), LIME, 'center')
+    p.text(540, 433, 'ЭКВИВАЛЕНТ ПО API' if ru else 'API EQUIVALENT', 7, PAPER, 'center')
+    if estimate['unpriced_tokens']:
+        percent = min(99.9, estimate['priced_tokens'] * 100 / total)
+        share = '<0.1%' if percent < .1 else f'{percent:.1f}%'
+        note = f'ОЦЕНЕНО {share} ТОКЕНОВ' if ru else f'{share} OF TOKENS PRICED'
+        p.text(540, 531, note, 5, PINK, 'center')
+    p.text(540, 664, fmt(total), min(10, 940 // (6*len(fmt(total))-1)), LILAC, 'center')
+    p.text(540, 774, 'ВСЕГО ТОКЕНОВ' if ru else 'TOTAL TOKENS', 4, PAPER, 'center')
+    for i, (name, value) in enumerate(rows):
+        if value is not None:
+            p.text(65, 900 + 112*i, name, 5, LILAC)
+            p.text(1015, 900 + 112*i, fmt(value), min(6, 525 // (6*len(fmt(value))-1)), PAPER, 'right')
+    return p
+
+
 def deck(a, s, ru):
     def t(en, rus):
         return rus if ru else en
@@ -590,12 +724,7 @@ def deck(a, s, ru):
     yield 'weekend', metric_card(s, f'{ratio:.0%}', t('WEEKEND MESSAGES', 'СООБЩЕНИЙ В ВЫХОДНЫЕ'), [
         (t('SAT + SUN', 'СБ + ВС'), s['weekend']), (t('00-06H', 'С 00 ДО 06'), s['night_00_06']),
         (t('DAY STREAK', 'ДНЕЙ ПОДРЯД'), s['longest_streak'])], PINK, ratio)
-    p = frame(s, demo_mode)
-    p.text(540, 258, s['peak_date'], 12, LILAC, 'center')
-    p.text(540, 448, s['peak_messages'], min(20, 940 // (6*len(str(s['peak_messages']))-1)), LIME, 'center')
-    p.text(540, 659, t('MESSAGES IN ONE DAY', 'СООБЩЕНИЙ ЗА ДЕНЬ'), 6, PAPER, 'center')
-    chart(p, 830, s['months'], [f'{m:02}' for m in range(1, 13)], 1)
-    yield 'record', p
+    yield 'record', record_card(s, ru)
     if s['subagent_chats']:
         yield 'agents', metric_card(s, s['subagent_chats'], t('SUBAGENT CHATS', 'СЕССИЙ СУБАГЕНТОВ'), [
             (t('MY CHATS', 'МОИХ ЧАТОВ'), s['sessions']), (t('WORKSPACES', 'РАБОЧИХ ПАПОК'), s['workspaces']),
@@ -611,12 +740,7 @@ def deck(a, s, ru):
             (t('MAX IN ONE CHAT', 'МАКСИМУМ В ЧАТЕ'), s['max_compactions_in_chat']),
             (t('MY CHATS', 'МОИХ ЧАТОВ'), s['sessions'])], PINK)
     if s['tokens']:
-        u = s['tokens']
-        total = u['input_tokens'] + u['output_tokens']
-        cache = u['cached_input_tokens'] / u['input_tokens'] if u['input_tokens'] else None
-        yield 'tokens', metric_card(s, total, t('RECORDED TOKENS', 'УЧТЕНО ТОКЕНОВ'), [
-            (t('INPUT', 'ВХОД'), u['input_tokens']), (t('OUTPUT', 'ВЫХОД'), u['output_tokens']),
-            (t('CACHED INPUT', 'ВХОД ИЗ КЕША'), f'{cache:.1%}' if cache is not None else None)], LILAC, cache)
+        yield 'tokens', token_card(s, ru)
     if s['phrases']:
         favorite, *rest = s['phrases'].items()
         label = t('JUST A DOT', 'ВСЕГО ОДНА ТОЧКА') if favorite[0] == '.' else favorite[0].upper()
@@ -676,6 +800,12 @@ def report(s, cards, ru):
                         (t('Output tokens', 'Выходных токенов'), u['output_tokens']),
                         (t('Of which reasoning', 'Из них на рассуждения'), u['reasoning_output_tokens'])])
         metrics.extend((t('Responses: ', 'Ответов: ')+k, v) for k, v in s['model_responses'].items())
+    estimate = s['api_equivalent']
+    if estimate:
+        metrics.append((t('API equivalent, Standard', 'Эквивалент по API, Standard'), usd(estimate['standard_usd'])))
+        if estimate['unpriced_tokens']:
+            metrics.append((t('Tokens without a rate', 'Токенов без тарифа'), estimate['unpriced_tokens']))
+        metrics.extend((k + ' / API', usd(v)) for k, v in estimate['usd_by_model'].items())
     if s['phrases']:
         metrics.extend((f'«{k}»', v) for k, v in s['phrases'].items())
     tiles = ''.join(f'<div><strong>{fmt(v)}</strong>{escape(k)}</div>' for k, v in metrics if v is not None)
@@ -692,6 +822,10 @@ def report(s, cards, ru):
               'Местное время. Даты — от первого до последнего найденного сообщения. История может быть неполной. '
               'Недоступные метрики пропущены. Токены — только по ответам с данными о расходе. '
               'Операции включают попытки и ожидания. Параллельность — пересечение завершённых ходов, не часы работы.')
+    if estimate:
+        notes += t(' API equivalent: estimated Standard text rates, not a bill. Unpriced models excluded.',
+                   ' Эквивалент по API — оценка токенов по тарифу Standard, не счёт. Модели без цены исключены.')
+        notes += f' <a href="https://developers.openai.com/api/docs/pricing">OpenAI · {RATE_DATE}</a>'
     lang = 'ru' if ru else 'en'
     return f'''<!doctype html><html lang="{lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -709,7 +843,7 @@ strong{{display:block;font:700 clamp(17px,2vw,24px)/1.6 monospace;color:#fff4d8}
 .months div{{flex:1}}.months i{{display:block;background:#9674ff;margin:6px 0}}
 nav{{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:20px}}img{{display:block;width:100%;height:auto;border-radius:16px;border:1px solid #453972}}
 a{{color:#c0ff58}}footer{{margin-top:42px;font-size:14px}}</style>
-<header>CODEX WRAPPED / {s['year']} {' / DEMO' if s['source']=='demo' else ''}</header><h1>{s['title']}</h1>
+<header>{s['year']} {' / DEMO' if s['source']=='demo' else ''}</header><h1>{s['title']}</h1>
 {s['first']} — {s['last']}<article>{escape(roast(s, ru))}</article><section>{tiles}</section>
 <h2>{t('Messages by local hour', 'Сообщения по часам')}</h2><div class="scroll"><div class="heat">{heat}</div></div>
 <h2>{t('Messages by month', 'Сообщения по месяцам')}</h2><div class="scroll"><div class="months">{months}</div></div>

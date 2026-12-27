@@ -159,6 +159,45 @@ class WrappedTest(unittest.TestCase):
             self.assertEqual(stats['months'][2], 2)
             self.assertEqual(stats['workspaces'], 1)
 
+    def test_pricing_per_response_and_partial_coverage(self):
+        a = wrapped.Activity(2026)
+        a.add(datetime(2026, 1, 1), 'chat')
+        self.assertIsNone(a.estimate())
+        usage = {'input_tokens': 272000, 'cached_input_tokens': 270000,
+                 'output_tokens': 3000, 'reasoning_output_tokens': 1000}
+        event = {'response_id': 'a', 'usage': usage}
+        a.token_record(event, 'gpt-6.1-sol')
+        a.token_record(event, 'gpt-6.1-sol')
+        a.token_record(dict(event, response_id='b', usage=dict(usage, input_tokens=272001)), 'gpt-6.1-sol')
+        a.token_record(dict(event, response_id='c'), 'private-model')
+        estimate = a.summary()['api_equivalent']
+        self.assertEqual(estimate['priced_tokens'], 550001)
+        self.assertEqual(estimate['unpriced_tokens'], 275000)
+        self.assertAlmostEqual(estimate['standard_usd'], (4000+27000+30000+8004+54000+45000)/1e6)
+        self.assertNotIn('private-model', str(estimate))
+        self.assertIsNone(wrapped.api_cost('unsupported', 1, 1, 1))
+        self.assertEqual(wrapped.api_cost('gpt-5.3-codex', 1000000, 1000000, 0), .175)
+        stats = a.summary()
+        stats['source'] = 'jsonl'
+        for ru in (True, False):
+            wrapped.token_card(stats, ru)
+
+    def test_peak_week_and_labels(self):
+        a = wrapped.Activity(2026)
+        for day in (1, 3, 3, 9):
+            a.add(datetime(2026, 1, day), 'chat')
+        stats = a.summary()
+        self.assertEqual(stats['peak_week_mon_sun'], [None, None, None, 1, 0, 2, 0])
+        self.assertEqual(wrapped.daily_label(253, True), 'СООБЩЕНИЯ ЗА ДЕНЬ')
+        self.assertEqual(wrapped.daily_label(111, True), 'СООБЩЕНИЙ ЗА ДЕНЬ')
+        self.assertEqual(wrapped.daily_label(21, True), 'СООБЩЕНИЕ ЗА ДЕНЬ')
+        self.assertEqual(wrapped.daily_label(1, False), 'MESSAGE IN ONE DAY')
+        stats['source'] = 'jsonl'
+        for month in range(1, 13):
+            stats['peak_date'] = f'2026-{month:02}-23'
+            for ru in (True, False):
+                wrapped.record_card(stats, ru)
+
     def test_sparse_history_and_concurrency(self):
         self.rollout('tiny', [('2026-02-01T10:00:00', {'type': 'user_message'})])
         result = self.cli()
