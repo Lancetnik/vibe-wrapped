@@ -1082,6 +1082,51 @@ def copilot_history(root, activity):
                 add_input(activity, row.get('timestamp'), path.parent.name, row.get('id'), row.get('data'), cwd)
 
 
+def zcode_history(root, activity):
+    with closing(open_store(root / 'db.sqlite')) as db:
+        # The message stream also contains generated continuations and notifications.
+        rows = db.execute("""SELECT i.session_id, i.time_created, i.id, i.payload, s.directory
+                             FROM session_input i JOIN session s ON s.id=i.session_id
+                             WHERE s.parent_id IS NULL AND s.time_deleted IS NULL
+                               AND i.status='promoted' AND i.kind IN ('sendText','sendGoalCommand')""")
+        for tid, raw, key, payload, cwd in rows:
+            try:
+                text = json.loads(payload).get('text')
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                activity.skipped += 1
+                continue
+            add_input(activity, raw, tid, key, text, cwd)
+
+        fields = {r[1] for r in db.execute('PRAGMA table_info(model_usage)')}
+        if not {'id', 'session_id', 'started_at', 'status', 'input_tokens', 'output_tokens'} <= fields:
+            return
+        # Cache reads and reasoning are optional subsets of the request totals.
+        model_id = 'm.model_id' if 'model_id' in fields else 'NULL'
+        cache = 'COALESCE(m.cache_read_input_tokens, 0)' if 'cache_read_input_tokens' in fields else '0'
+        reasoning = 'COALESCE(m.reasoning_tokens, 0)' if 'reasoning_tokens' in fields else '0'
+        # Include child usage only when the entire path to its root is still live.
+        rows = db.execute(f"""WITH RECURSIVE live(id) AS (
+                                  SELECT id FROM session WHERE parent_id IS NULL AND time_deleted IS NULL
+                                  UNION
+                                  SELECT s.id FROM session s JOIN live p ON p.id=s.parent_id
+                                  WHERE s.time_deleted IS NULL
+                              )
+                              SELECT m.id, m.started_at, {model_id}, m.input_tokens, {cache},
+                                     m.output_tokens, {reasoning}
+                              FROM model_usage m JOIN live ON live.id=m.session_id
+                              WHERE m.status='completed'""")
+        for key, raw, model, inputs, cached, outputs, reasoning in rows:
+            try:
+                if stamp(raw).year != activity.year or not key:
+                    continue
+            except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+                activity.skipped += 1
+                continue
+            activity.token_record({'response_id': f'zcode:{key}', 'usage': {
+                'input_tokens': inputs, 'cached_input_tokens': cached,
+                'output_tokens': outputs, 'reasoning_output_tokens': reasoning}}, model)
+
+
 def opencode_usage(activity, key, data):
     tokens = data.get('tokens')
     if not isinstance(tokens, dict) or not key:
@@ -1158,6 +1203,7 @@ def collect_all(home, year, *, user_home=None):
         ('Antigravity', base / '.gemini/antigravity', antigravity_history),
         ('Copilot CLI', base / '.copilot/session-state', copilot_history),
         ('OpenCode', base / '.local/share/opencode', opencode_history),
+        ('ZCode', base / '.zcode/cli/db', zcode_history),
         ('BB', base / '.bb', bb_history),
     ]
     sources, unavailable = {}, []
@@ -1505,14 +1551,15 @@ def source_card(s, ru):
     p.text(540, 184, 'МОИ АГЕНТЫ' if ru else 'MY AGENTS', 11, LIME, 'center')
     p.text(540, 308, 'СООБЩЕНИЙ' if ru else 'MESSAGES', 5, LILAC, 'center')
     step = min(175, 810 // len(ranked))
+    size, offset, height = (4, 35, 10) if step < 80 else (5, 52, 20)
     start = 790 - step*len(ranked)//2
     for i, (name, entry) in enumerate(ranked):
         y = start + step*i
         n = entry['messages']
-        p.text(65, y, name.upper(), 5)
-        p.text(1015, y, fmt(n), 5, LILAC, 'right')
-        p.box(65, y+52, 950, 20, PANEL)
-        p.box(65, y+52, max(5, round(950*n/ranked[0][1]['messages'])), 20, LIME if not i else PURPLE)
+        p.text(65, y, name.upper(), size)
+        p.text(1015, y, fmt(n), size, LILAC, 'right')
+        p.box(65, y+offset, 950, height, PANEL)
+        p.box(65, y+offset, max(5, round(950*n/ranked[0][1]['messages'])), height, LIME if not i else PURPLE)
     return p
 
 
