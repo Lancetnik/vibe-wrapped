@@ -390,6 +390,28 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(s['swearing']['flagged'], 0)
         self.assertNotIn('private', str(s))
 
+    def test_antigravity_user_explicit_and_planner_tokens(self):
+        ide = '.gemini/antigravity/'
+        cli = '.gemini/antigravity-cli/'
+        ts = '2026-11-20T12:00:00.123456789Z'
+        user = {'source': 'USER_EXPLICIT', 'type': 'USER_INPUT', 'step_index': 1, 'created_at': ts, 'content': 'да'}
+        reply = {'type': 'PLANNER_RESPONSE', 'step_index': 2, 'created_at': ts, 'model': 'gemini-4-neon-medium',
+                 'input_tokens': 100, 'cache_read_tokens': 900, 'output_tokens': 50}
+        old_reply = dict(reply, step_index=3, created_at='2025-06-01T12:00:00Z', input_tokens=9999)
+        child_reply = dict(reply, step_index=2, input_tokens=40, cache_read_tokens=160, output_tokens=20)
+        self.write_records(cli + 'brain/shared/.system_generated/logs/transcript.jsonl', user, reply)
+        self.write_records(ide + 'brain/shared/.system_generated/logs/transcript.jsonl', user, reply)
+        self.write_records(ide + 'brain/main/.system_generated/logs/transcript.jsonl', user, reply, old_reply)
+        self.write_records(ide + 'brain/main/.system_generated/subagents/sub.json', {'conversationId': 'sub'})
+        self.write_records(ide + 'brain/sub/.system_generated/logs/transcript.jsonl', user, child_reply)
+        s = self.collected_stats()
+        self.assertEqual(s['sources']['Antigravity CLI']['messages'], 1)
+        self.assertEqual(s['sources']['Antigravity CLI']['tokens'], 1050)
+        self.assertEqual(s['sources']['Antigravity']['messages'], 1)
+        self.assertEqual(s['sources']['Antigravity']['tokens'], 1270)
+        self.assertEqual(s['tokens'], {'input_tokens': 2200, 'cached_input_tokens': 1960,
+                                       'output_tokens': 120, 'reasoning_output_tokens': 0})
+
     def test_all_sources_and_bb_mirrors(self):
         when = '2026-01-03T02:00:00'
         ms = int(datetime.fromisoformat(when).timestamp()*1000)
