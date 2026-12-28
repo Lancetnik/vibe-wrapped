@@ -218,16 +218,25 @@ class Activity:
         if path and origin:
             self.origins[main_folder(path)] = origin
 
+    def add_checkout(self, cwd, main):
+        """A worktree, clone or subfolder of a repository whose main folder is known."""
+        path, main = project_key(cwd), project_key(main)
+        if path and main and main_folder(path) != main:
+            origin = self.origins.setdefault(main_folder(path), main)
+            if origin != main:
+                self.origins.setdefault(main, origin)
+
     def project_id(self, path, known):
         """A folder hidden inside a known project, like .worktrees or .tmp, belongs to that project."""
         parts = path.split(os.sep)
         outer = (os.sep.join(parts[:i]) for i, part in enumerate(parts) if part.startswith('.'))
         path = next((folder for folder in outer if folder in known), path)
-        return self.origins.get(path, path)
+        path = self.origins.get(path, path)
+        return self.origins.get(path, path)  # A checkout leads to the main folder, which can have a remote.
 
     def project_counts(self):
         folders = {main_folder(path) for path in self.project_by_session.values()}
-        known = folders | self.origins.keys()
+        known = folders.union(self.origins, self.origins.values())
         return {'projects': len({self.project_id(path, known) for path in folders}) or None,
                 'sessions_with_project': len(self.project_by_session)}
 
@@ -316,7 +325,8 @@ class Activity:
             return False
         self.responses.add(rid)
         self.usage.update(counts)
-        model = model if isinstance(model, str) and model in MODELS else 'other'
+        model = re.sub(r'-\d{8}$', '', model) if isinstance(model, str) else None
+        model = model if model in MODELS else 'other'
         self.models[model] += 1
         self.price(model, counts, writes=writes)
         return True
@@ -891,7 +901,7 @@ def claude_usage(row, activity, responses):
         return
     responses[rid] = ({'input_tokens': fresh + hit + write, 'cached_input_tokens': hit, 'output_tokens': output,
                        'reasoning_output_tokens': thinking},
-                      re.sub(r'-\d{8}$', '', str(msg.get('model'))), (write - long, long))
+                      msg.get('model'), (write - long, long))
 
 
 def claude_history(root, activity):
@@ -1141,46 +1151,97 @@ def opencode_usage(activity, key, data):
     model = data.get('model')
     model = model.get('id') if isinstance(model, dict) else data.get('modelID')
     # OpenCode stores disjoint counters. Wrapped includes reads/writes in input and reasoning in output.
+    # Before 1.3.16 output already included reasoning. The total, when recorded, fits both.
+    total = tokens.get('total')
+    output = max(total - fresh - hit - write, output, thinking) if type(total) is int else output + thinking
     activity.token_record({'response_id': f'opencode:{key}', 'usage': {
         'input_tokens': fresh + hit + write, 'cached_input_tokens': hit,
-        'output_tokens': output + thinking, 'reasoning_output_tokens': thinking}},
+        'output_tokens': output, 'reasoning_output_tokens': thinking}},
         model, writes=(write, 0) if isinstance(model, str) and model.startswith('claude-') else (0, 0))
 
 
-def opencode_history(root, activity):
+def opencode_messages(db, activity, sessions, messages, where):
+    def columns(table):
+        return {r[1] for r in db.execute(f'PRAGMA table_info({table})')}
+
+    fields, parts = columns(sessions), {'message_id', 'data'} <= columns('part')
+    directory = 's.directory' if 'directory' in fields else 'NULL'
+    main, join = 'NULL', ''
+    if 'project_id' in fields and {'id', 'worktree'} <= columns('project'):
+        main, join = "CASE WHEN p.id<>'global' THEN p.worktree END", 'LEFT JOIN project p ON p.id=s.project_id'
+    if 'time_created' in fields:
+        where += ' AND m.time_created>=s.time_created'  # A fork starts with copies that keep their dates.
+    kind = 'm.type' if messages == 'session_message' else 'NULL'
+    rows = db.execute(f'''SELECT m.session_id, m.time_created, m.id, {kind}, m.data, s.parent_id, {directory}, {main}
+                          FROM {messages} m JOIN {sessions} s ON s.id=m.session_id {join}
+                          WHERE {where} ORDER BY m.time_created, {kind}<>'user' ''')
+    for tid, raw, key, role, payload, parent, cwd, repo in rows:
+        try:
+            if stamp(raw).year != activity.year:
+                continue
+            data = json.loads(payload)
+        except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+            activity.skipped += 1
+            continue
+        if not isinstance(data, dict):
+            continue
+        activity.add_checkout(cwd, repo)
+        role, text = role or data.get('role'), data.get('text')
+        if role == 'user' and parts and kind == 'NULL':
+            found = db.execute('''SELECT json_extract(data, '$.type'), json_extract(data, '$.text') FROM part
+                                  WHERE message_id=? AND json_valid(data)
+                                  AND coalesce(json_extract(data, '$.synthetic'),0)=0''', (key,)).fetchall()
+            if not any(part != 'compaction' for part, _ in found):
+                continue  # Written by OpenCode, not by the user.
+            text = ' '.join(v for part, v in found if part == 'text' and isinstance(v, str))
+        yield tid, raw, key, role, data, parent, cwd if project_key(cwd) else repo, text
+
+
+def opencode_history(root, activity, native=()):
     with closing(open_store(root / 'opencode.db')) as db:
-        v2 = any(db.execute('PRAGMA table_info(session_message)'))
-        sessions, messages = ('session_v2', 'session_message') if v2 else ('session', 'message')
-        directory = 's.directory' if any(r[1] == 'directory' for r in db.execute(
-            f'PRAGMA table_info({sessions})')) else 'NULL'
-        fields = {r[1] for r in db.execute('PRAGMA table_info(part)')}
-        kind = 'm.type' if v2 else 'NULL'
-        rows = db.execute(f'''SELECT m.session_id, m.time_created, m.id, {kind}, m.data, s.parent_id, {directory}
-                              FROM {messages} m JOIN {sessions} s ON s.id=m.session_id''')
-        for tid, raw, key, role, payload, parent, cwd in rows:
-            try:
-                if stamp(raw).year != activity.year:
+        db.text_factory = lambda raw: raw.decode('utf-8', 'replace')
+        db.execute('BEGIN')  # One snapshot for all queries.
+        tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        # OpenCode 1 can have session_message too, but only OpenCode 2 has session_v2.
+        # It imports the old tables and leaves them behind. After that, a session found only there was deleted.
+        current, state = 'session_v2' in tables, {}
+        for key, value in db.execute('''SELECT key, value FROM kv WHERE key='migration.v1-v2'
+                                        OR key GLOB 'plugin:*:sessions/*' ''') if 'kv' in tables else ():
+            with suppress(ValueError, TypeError, RecursionError):
+                value = json.loads(value)
+                if isinstance(value, dict):
+                    state[key] = value
+        imported = state.pop('migration.v1-v2', {}).get('phase') == 'completed'
+        # The Claude Agent provider runs Claude Code, which can have the same turns on record.
+        mirrored = {key.partition(':sessions/')[2].partition(':')[0] for key, link in state.items()
+                    if str(link.get('claudeSessionID')) in native}
+        stores = []
+        if current:
+            stores.append(opencode_messages(db, activity, 'session_v2', 'session_message', '1'))
+        if not current or not imported and {'session', 'message'} <= tables:
+            stores.append(opencode_messages(db, activity, 'session', 'message',
+                                            'm.session_id NOT IN (SELECT id FROM session_v2)' if current else '1'))
+        waiting = {}
+        for tid, raw, key, role, data, parent, cwd, text in chain(*stores):
+            if role == 'assistant' and tid in mirrored and data.get('tokens'):  # Without tokens it is an error.
+                model, inputs = data.get('model'), waiting.pop(tid, [])
+                recorded = isinstance(model, dict) and model.get('providerID') == 'claude-agent'
+                # Claude Code gets everything sent before one answer as a single message.
+                for entry in inputs[:-1] if recorded else inputs:
+                    add_input(activity, *entry)
+                if recorded:
                     continue
-                data = json.loads(payload)
-            except (ValueError, TypeError, AttributeError, OSError, OverflowError):
-                activity.skipped += 1
-                continue
-            if not isinstance(data, dict):
-                continue
-            if not v2:
-                role = data.get('role')
             # Count usage once per message, including child sessions, never again from parts.
             if role in ('assistant', 'compaction'):
                 opencode_usage(activity, key, data)
-            if role != 'user' or parent is not None:
-                continue
-            text = data.get('text')
-            if not v2 and {'message_id', 'data'} <= fields:
-                parts = db.execute('''SELECT json_extract(data, '$.text') FROM part WHERE message_id=?
-                                      AND json_extract(data, '$.type')='text'
-                                      AND coalesce(json_extract(data, '$.synthetic'),0)=0''', (key,))
-                text = ' '.join(v for (v,) in parts if isinstance(v, str))
-            add_input(activity, raw, tid, key, text, cwd)
+            elif role == 'user' and parent is None:
+                entry = raw, tid, key, text, cwd
+                if tid in mirrored:
+                    waiting.setdefault(tid, []).append(entry)  # Until it is known who answers.
+                else:
+                    add_input(activity, *entry)
+        for entry in chain(*waiting.values()):
+            add_input(activity, *entry)
 
 
 def collect_all(home, year, *, user_home=None):
@@ -1206,7 +1267,7 @@ def collect_all(home, year, *, user_home=None):
         ('ZCode', base / '.zcode/cli/db', zcode_history),
         ('BB', base / '.bb', bb_history),
     ]
-    sources, unavailable = {}, []
+    parts, sources, unavailable = {}, {}, []
     antigravity_sessions = set()
     for name, root, reader in stores:
         if reader is None:
@@ -1220,8 +1281,8 @@ def collect_all(home, year, *, user_home=None):
             if reader in (pi_history, bb_history):
                 part.responses = result.responses.copy()
             try:
-                if reader is bb_history:
-                    bb_history(root, part, native)
+                if reader in (bb_history, opencode_history):
+                    reader(root, part, native)
                 elif reader is cursor_history:
                     cursor_history(root, part, base / '.cursor/projects')
                 elif reader is antigravity_history:
@@ -1237,6 +1298,8 @@ def collect_all(home, year, *, user_home=None):
             continue
         native.update(part.sessions)
         result.merge(name, part)
+        parts[name] = part
+    for name, part in parts.items():  # Only now: a later source can link folders of an earlier one.
         sources[name] = {'messages': sum(part.days.values()), 'chats': len(part.sessions), **part.project_counts(),
                          'tokens': part.total_tokens() or None,
                          'api_equivalent': part.estimate(), 'checked_messages': part.checked,
