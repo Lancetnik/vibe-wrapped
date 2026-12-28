@@ -883,23 +883,60 @@ def copilot_history(root, activity):
                 add_input(activity, row.get('timestamp'), path.parent.name, row.get('id'), row.get('data'), cwd)
 
 
+def opencode_usage(activity, key, data):
+    tokens = data.get('tokens')
+    if not isinstance(tokens, dict) or not key:
+        return
+    cache = tokens.get('cache', {})
+    if not isinstance(cache, dict):
+        return
+    fresh, output, thinking = (tokens.get(k, 0) for k in ('input', 'output', 'reasoning'))
+    hit, write = cache.get('read', 0), cache.get('write', 0)
+    if not all(type(v) is int and v >= 0 for v in (fresh, output, thinking, hit, write)):
+        return
+    model = data.get('model')
+    model = model.get('id') if isinstance(model, dict) else data.get('modelID')
+    # OpenCode stores disjoint counters. Wrapped includes reads/writes in input and reasoning in output.
+    activity.token_record({'response_id': f'opencode:{key}', 'usage': {
+        'input_tokens': fresh + hit + write, 'cached_input_tokens': hit,
+        'output_tokens': output + thinking, 'reasoning_output_tokens': thinking}},
+        model, writes=(write, 0) if isinstance(model, str) and model.startswith('claude-') else (0, 0))
+
+
 def opencode_history(root, activity):
     with closing(open_store(root / 'opencode.db')) as db:
+        v2 = any(db.execute('PRAGMA table_info(session_message)'))
+        sessions, messages = ('session_v2', 'session_message') if v2 else ('session', 'message')
+        directory = 's.directory' if any(r[1] == 'directory' for r in db.execute(
+            f'PRAGMA table_info({sessions})')) else 'NULL'
         fields = {r[1] for r in db.execute('PRAGMA table_info(part)')}
-        folders = {}
-        if any(r[1] == 'directory' for r in db.execute('PRAGMA table_info(session)')):
-            folders = dict(db.execute('SELECT id, directory FROM session WHERE parent_id IS NULL'))
-        rows = db.execute('''SELECT m.session_id, m.time_created, m.id FROM message m
-                             JOIN session s ON s.id=m.session_id WHERE s.parent_id IS NULL
-                             AND json_extract(m.data,'$.role')='user' ''')
-        for tid, raw, key in rows:
-            text = None
-            if {'message_id', 'data'} <= fields and stamp(raw).year == activity.year:
+        kind = 'm.type' if v2 else 'NULL'
+        rows = db.execute(f'''SELECT m.session_id, m.time_created, m.id, {kind}, m.data, s.parent_id, {directory}
+                              FROM {messages} m JOIN {sessions} s ON s.id=m.session_id''')
+        for tid, raw, key, role, payload, parent, cwd in rows:
+            try:
+                if stamp(raw).year != activity.year:
+                    continue
+                data = json.loads(payload)
+            except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+                activity.skipped += 1
+                continue
+            if not isinstance(data, dict):
+                continue
+            if not v2:
+                role = data.get('role')
+            # Count usage once per message, including child sessions, never again from parts.
+            if role in ('assistant', 'compaction'):
+                opencode_usage(activity, key, data)
+            if role != 'user' or parent is not None:
+                continue
+            text = data.get('text')
+            if not v2 and {'message_id', 'data'} <= fields:
                 parts = db.execute('''SELECT json_extract(data, '$.text') FROM part WHERE message_id=?
                                       AND json_extract(data, '$.type')='text'
                                       AND coalesce(json_extract(data, '$.synthetic'),0)=0''', (key,))
                 text = ' '.join(v for (v,) in parts if isinstance(v, str))
-            add_input(activity, raw, tid, key, text, folders.get(tid))
+            add_input(activity, raw, tid, key, text, cwd)
 
 
 def collect_all(home, year, *, user_home=None):
