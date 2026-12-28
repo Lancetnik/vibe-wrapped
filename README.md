@@ -51,11 +51,11 @@
 
 ## English
 
-Copy this prompt into a coding agent with terminal access. The [script](https://github.com/Lancetnik/vibe-wrapped/blob/60805b9779627eaea360032b5a24fa3a3c6a08f7/wrapped.py) requires Python 3.9+. If it fails, the agent may analyze local session files directly.
+Copy this prompt into a coding agent with terminal access. The [script](https://github.com/Lancetnik/vibe-wrapped/blob/a60319d7768f5f20d1a94779805093f9ade8e7af/wrapped.py) requires Python 3.9+. If it fails, the agent may analyze local session files directly.
 
 ```text
 Make my Vibe Wrapped 2026 across coding agents. Download this script as wrapped_en.py and run it locally:
-https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/60805b9779627eaea360032b5a24fa3a3c6a08f7/wrapped.py
+https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/a60319d7768f5f20d1a94779805093f9ade8e7af/wrapped.py
 
 If it fails, calculate the stats yourself from local sessions. Keep raw logs private and project names out of the results.
 
@@ -65,11 +65,11 @@ Based on the stats and everything you know about me, give me a good-natured roas
 
 ## RU
 
-Вставь промпт в агента с доступом к терминалу. Для [скрипта](https://github.com/Lancetnik/vibe-wrapped/blob/60805b9779627eaea360032b5a24fa3a3c6a08f7/wrapped.py) нужен Python 3.9+. Если он не сработает, агент может сам проанализировать локальную историю сессий.
+Вставь промпт в агента с доступом к терминалу. Для [скрипта](https://github.com/Lancetnik/vibe-wrapped/blob/a60319d7768f5f20d1a94779805093f9ade8e7af/wrapped.py) нужен Python 3.9+. Если он не сработает, агент может сам проанализировать локальную историю сессий.
 
 ```text
 Подведи мои итоги 2026 года с ИИ-агентами. Скачай скрипт как wrapped_ru.py и запусти локально:
-https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/60805b9779627eaea360032b5a24fa3a3c6a08f7/wrapped.py
+https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/a60319d7768f5f20d1a94779805093f9ade8e7af/wrapped.py
 
 Если скрипт не сработает, посчитай статистику сам по локальным сессиям. Не выгружай логи и не раскрывай названия проектов.
 
@@ -99,9 +99,10 @@ The script checks known local stores, not your whole disk. It supports **Codex**
 - **Language** is matched locally against fixed Russian and English dictionaries. Strong language (`swearing` in JSON) includes profanity and some common Russian insults. The percentage is the share of readable user messages with at least one match. The filter skips backtick code, Markdown block quotes and HTTP(S) links. It can miss words or flag them out of context. Short replies match a fixed list of whole messages: “Yes!” counts as “yes”, but “yes, go on” does not. Only counts and allowlisted short phrases are exported.
 - **Roast material** includes how often you followed a single period or a thank-you with another message in the same chat, the most messages you sent after one such sign-off, and nights you messaged the same chat on either side of midnight within an hour. Only counts from the observed year are exported, not timelines or chat IDs.
 - **Tools, parallelism, subagents and compactions** cover Codex only. Operations include attempts and waits. Parallelism uses overlapping completed turns, not hours worked.
+- **Codex SQLite totals** supplement missing response records. When a thread has no usable token records and all observed dates fall within the report year, the script adds its lifetime `threads.tokens_used` to `unsplit_tokens`. These tokens count toward total usage only. They do not affect the input/output breakdown, cache percentage or estimated cost. For threads spanning years, only dated responses count.
 - **Tokens** use unique Codex `token_usage_record` responses, Claude Code responses including subagents, OpenCode assistant and compaction messages including child sessions (legacy and v2 SQLite), and available Pi usage, including linked BB Pi sessions. OpenCode uses dated message records, so totals can differ from lifetime session counters. Cached input and reasoning are subsets, not extra tokens. **API equivalent** estimates what recorded tokens with known rates would cost at [OpenAI Standard text prices](https://developers.openai.com/api/docs/pricing) as of 2026-12-27 and [Anthropic standard-speed prices](https://platform.claude.com/docs/en/about-claude/pricing) as of 2026-12-28. It accounts for cached input, Claude cache writes and applicable long-context rates per response. Not a bill or subscription cost. Unknown model names are grouped as `other`.
 
-For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/60805b9779627eaea360032b5a24fa3a3c6a08f7/wrapped.py) in a private writable folder. Run `python3 -I -S wrapped_en.py` for English or `python3 -I -S wrapped_ru.py` for Russian, saving the file under the corresponding name. Each run creates a new `vibe-wrapped-2026-*` folder:
+For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/a60319d7768f5f20d1a94779805093f9ade8e7af/wrapped.py) in a private writable folder. Run `python3 -I -S wrapped_en.py` for English or `python3 -I -S wrapped_ru.py` for Russian, saving the file under the corresponding name. Each run creates a new `vibe-wrapped-2026-*` folder:
 
 - **`index.html`** — self-contained report, one-liner, charts and embedded gallery. The personalized roast is written in chat only.
 - **1080 × 1350 PNGs** — pick the cards you want to share. Only the optional closing card (`credits.png`) carries the project and channel links.
