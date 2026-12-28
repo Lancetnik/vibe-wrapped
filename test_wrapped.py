@@ -632,6 +632,203 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(stats['model_responses'], {'gpt-5': 1, 'other': 2})
         self.assertNotIn('/private', json.dumps(stats))
 
+    def opencode(self, tables, rows, activity=None, native=()):
+        """Rows are (table, values); a message is (table, session, ID, time, data)."""
+        root = self.root / 'opencode'
+        root.mkdir(exist_ok=True)
+        (root / 'opencode.db').unlink(missing_ok=True)
+        with closing(sqlite3.connect(root / 'opencode.db')) as db:
+            for name, columns in tables.items():
+                db.execute(f'CREATE TABLE {name}({columns})')
+            for table, *values in rows:
+                values = [json.dumps(v) if isinstance(v, dict) else str(v) if isinstance(v, Path) else v for v in values]
+                db.execute(f"INSERT INTO {table} VALUES({','.join('?'*len(values))})", values)
+            db.commit()
+        activity = activity or wrapped.Activity(2026)
+        wrapped.opencode_history(root, activity, native)
+        return activity
+
+    V1 = {'project': 'id, worktree, vcs', 'session': 'id, project_id, parent_id, directory, time_created',
+          'message': 'session_id, id, time_created, data', 'part': 'message_id, data',
+          'session_message': 'session_id, id, time_created, type, data'}  # Unused, but there since April 2026.
+    V2 = {'project': 'id, worktree, vcs', 'session_v2': 'id, project_id, parent_id, directory, time_created',
+          'session_message': 'session_id, id, time_created, type, data', 'kv': 'key, value'}
+
+    @staticmethod
+    def opencode_usage(fresh, read=0, write=0, output=0, thinking=0, **extra):
+        return {'input': fresh, 'output': output, 'reasoning': thinking, 'cache': {'read': read, 'write': write}, **extra}
+
+    def test_opencode_2(self):
+        def ms(day, year=2026):
+            return int(datetime(year, 5, day, 12).timestamp() * 1000)
+
+        def user(session, key, when, text):
+            return 'session_message', session, key, when, 'user', {'text': text}
+
+        def answer(session, key, when, provider, model, tokens, kind='assistant'):
+            return 'session_message', session, key, when, kind, {'model': {'providerID': provider, 'id': model}, 'tokens': tokens}
+
+        usage, repo = self.opencode_usage, self.root / 'private-repo'
+        a = self.opencode(self.V2, [
+            ('project', 'git', repo, 'git'), ('project', 'global', '/', None),
+            ('session_v2', 'root', 'git', None, self.root / 'worktree', ms(1)),
+            ('session_v2', 'sub', 'git', 'root', repo, ms(1)),
+            ('session_v2', 'fork', 'git', None, repo, ms(3)),
+            ('session_v2', 'plain', 'global', None, self.root / 'folder', ms(1, 2025)),
+            user('root', 'm1', ms(1), 'Да!'),
+            answer('root', 'm2', ms(1), 'anthropic', 'claude-haiku-4-5-20251001', usage(10, 1000, 100, 20, 5)),
+            ('session_message', 'root', 'm3', ms(1), 'synthetic', {'text': 'private'}),
+            answer('root', 'm4', ms(1), 'openai', 'gpt-5.4', usage(1), 'compaction'),
+            answer('root', 'm5', ms(1), 'zai', 'private-model', usage(3, 4, 0, 5, 6)),
+            answer('root', 'm6', ms(1), 'other', 'gpt-5.4', usage(7)),
+            ('session_message', 'root', 'm7', ms(1), 'assistant', {'error': {}}),
+            user('sub', 's1', ms(1), 'private task'),
+            answer('sub', 's2', ms(1), 'zai', 'private-model', usage(100)),
+            # A fork starts with copies under new IDs with their old dates.
+            user('fork', 'f1', ms(1), 'Да!'), answer('fork', 'f2', ms(1), 'zai', 'private-model', usage(1000)),
+            user('fork', 'f3', ms(3), 'go'),
+            user('plain', 'p1', ms(2), 'go'), answer('plain', 'p2', ms(2, 2025), 'zai', 'private-model', usage(1000)),
+        ])
+        stats = a.summary()
+        self.assertEqual((stats['messages'], stats['sessions'], stats['skipped_records_or_files']), (3, 3, 0))
+        self.assertEqual((stats['projects'], stats['sessions_with_project']), (2, 3))
+        self.assertEqual(stats['phrases'], {'go': 2, 'да': 1})
+        self.assertEqual(stats['tokens'], {'input_tokens': 1110 + 1 + 7 + 7 + 100, 'cached_input_tokens': 1004,
+                                           'output_tokens': 25 + 11, 'reasoning_output_tokens': 11})
+        self.assertEqual(stats['model_responses'], {'claude-haiku-4-5': 1, 'gpt-5.4': 2, 'other': 2})
+        self.assertAlmostEqual(stats['api_equivalent']['usd_by_model']['claude-haiku-4-5'],
+                               (10*1 + 1000*.10 + 100*1.25 + 25*5) / 1e6)
+        self.assertNotIn('private', str(stats))
+
+    def test_opencode_claude_agent(self):
+        when = int(datetime(2026, 5, 1, 12).timestamp() * 1000)
+
+        def turn(session, at, provider, fresh, text, delay=1):
+            rows = [('session_message', session, f'{session}-{at}', when + at, 'user', {'text': text})] if text else []
+            return [('session_message', session, f'{session}-{at}-answer', when + at + delay, 'assistant' if text else 'compaction',
+                     {'model': {'providerID': provider, 'id': 'x'}, 'tokens': self.opencode_usage(fresh) if fresh else None})] + rows
+
+        rows = [('project', 'git', self.root / 'main', 'git')]
+        rows += [('session_v2', name, 'git', None, self.root / name, when) for name in ('both', 'expired')]
+        rows += turn('both', 10, 'openai', 1, 'да') + turn('both', 20, 'claude-agent', 10, 'go')
+        rows += turn('both', 30, 'claude-agent', 1000, None) + turn('both', 40, 'claude-agent', 10, 'go', delay=0)
+        rows += turn('expired', 10, 'claude-agent', 10_000, 'ok')
+        # Two inputs before one answer reach Claude Code as one message. A failed turn gets there only with a retry.
+        rows += [('session_message', 'both', 'extra', when + 39, 'user', {'text': 'спасибо'})] + turn('both', 50, 'claude-agent', 0, 'yes')
+        rows += turn('both', 60, 'claude-agent', 10, 'yes')[:1] + turn('both', 70, 'claude-agent', 0, 'no')
+        rows += [('kv', 'plugin:0061:sessions/broken', '[' * 10_000), ('kv', 'plugin:0061:sessions/list', '[["claudeSessionID", "claude-both"]]')]
+        rows += [('kv', f'plugin:0061:sessions/{name}{folder}', {'claudeSessionID': 'claude-' + name})
+                 for name, folder in (('both', ':/config'), ('expired', ''))]
+        # Only turns that Claude Code has on record are left to it. It never keeps compactions.
+        a = self.opencode(self.V2, rows, native={'claude-both'})
+        self.assertEqual((dict(a.phrases), a.usage['input_tokens']), ({'ok': 1, 'да': 1, 'спасибо': 1, 'no': 1}, 11_001))
+
+    def collect_opencode(self, rows, claude):
+        self.opencode(self.V2, rows)
+        target = self.root / '.local/share/opencode'
+        target.parent.mkdir(parents=True)
+        (self.root / 'opencode').rename(target)
+        logs = self.root / '.claude/projects/p/chat.jsonl'
+        logs.parent.mkdir(parents=True)
+        logs.write_text(''.join(json.dumps({'type': 'user', 'timestamp': '2026-05-01T12:00:00', 'sessionId': name,
+                                            'message': {'content': 'hi'}, 'cwd': str(folder)}) + '\n'
+                                for name, folder in claude.items()), encoding='utf-8')
+        with patch.object(wrapped, 'desktop_data', return_value=self.root):
+            return wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
+
+    def test_opencode_leaves_all_input_to_claude_code(self):
+        when, folders = int(datetime(2026, 5, 1, 12).timestamp() * 1000), {'one': self.root / 'one', 'two': self.root / 'two'}
+        rows = [('project', 'p', self.root / 'main', 'git')]
+        for name, folder in folders.items():
+            rows += [('session_v2', name, 'p', None, folder, when), ('kv', f'plugin:0061:sessions/{name}', {'claudeSessionID': name}),
+                     ('session_message', name, name, when, 'user', {'text': 'hi'}),
+                     ('session_message', name, name + '-answer', when, 'assistant', {'model': {'providerID': 'claude-agent'},
+                      'tokens': self.opencode_usage(10)})]
+        stats = self.collect_opencode(rows, folders)
+        self.assertEqual((stats['messages'], stats['projects'], stats['tokens']), (2, 1, None))
+        self.assertEqual({k: v['projects'] for k, v in stats['sources'].items()}, {'Claude Code': 1})
+
+    def test_opencode_1(self):
+        when, usage = int(datetime(2026, 5, 1, 12).timestamp() * 1000), self.opencode_usage
+
+        def message(key, role, *parts, at=when, session='a', **data):
+            return [('message', session, key, at, {'role': role, **data})] + [('part', key, p) for p in parts]
+
+        rows = [('session', 'a', 'x', None, self.root / 'a', when), ('session', 'fork', 'x', None, self.root / 'a', when + 5),
+                *message('1', 'user', {'type': 'text', 'text': 'да'}, {'type': 'text', 'text': 'private', 'synthetic': True}),
+                *message('14', 'user', '{"type":"text","text":"\\ud800"}'), *message('15', 'assistant', tokens=usage(0, 0, 0, 1, 2)),
+                *message('2', 'user', '{broken', {'type': 'file'}),
+                *message('3', 'user', {'type': 'text', 'text': 'private', 'synthetic': True}),
+                *message('4', 'user', {'type': 'compaction', 'auto': True}),
+                *message('5', 'user', {'type': 'text', 'text': 'go'}, session='fork'),
+                # Before 1.3.16 output already included reasoning. The total, when recorded, fits both.
+                *message('6', 'assistant', '{broken', providerID='openai', modelID='gpt-5.4', tokens=usage(10, 5, 0, 100, 80, total=115)),
+                *message('7', 'assistant', tokens=usage(10, 5, 0, 20, 80, total=115)),
+                *message('8', 'assistant', tokens=usage(10, 0, 0, 100, 80)), *message('13', 'assistant', tokens=usage(0, 0, 0, 7, 0, total=1)),
+                # Broken values cost one record, not the whole source.
+                *message('9', 'assistant', tokens=usage('10', -5, 0, -1, 3, total=13)),
+                *message('10', 'assistant', at=10**25 * 1.0, tokens=usage(1)), *message('11', 'assistant', at='bad', tokens=usage(1)),
+                ('message', 'a', '12', when, '{broken')]
+        stats = self.opencode(self.V1, rows).summary()
+        self.assertEqual((stats['messages'], stats['phrases'], stats['skipped_records_or_files']), (3, {'да': 1}, 3))
+        self.assertEqual(stats['tokens'], {'input_tokens': 15 + 15 + 10, 'cached_input_tokens': 10,
+                                           'output_tokens': 100 + 100 + 180 + 7 + 3, 'reasoning_output_tokens': 80*3 + 2})
+        self.assertEqual(stats['model_responses'], {'gpt-5.4': 1, 'other': 4})
+
+    def test_opencode_import(self):
+        when, tokens = int(datetime(2026, 5, 1, 12).timestamp() * 1000), self.opencode_usage(100)
+        rows = [('session_v2', 'done', 'x', None, self.root / 'a', when),
+                ('session_message', 'done', '1', when, 'user', {'text': 'go'}),
+                ('session_message', 'done', '2', when, 'assistant', {'tokens': tokens})]
+        for session in ('done', 'other'):
+            rows += [('session', session, 'x', None, self.root / 'a', when),
+                     ('message', session, session + '1', when, {'role': 'user'}), ('part', session + '1', {'type': 'text', 'text': 'go'}),
+                     ('message', session, session + '2', when, {'role': 'assistant', 'tokens': tokens})]
+        # The old tables stay after the import. Then a session found only there was deleted.
+        for state, count in [('sessions', 2), ('completed', 1)]:
+            a = self.opencode({**self.V1, **self.V2}, rows + [('kv', 'migration.v1-v2', {'phase': state})])
+            self.assertEqual((sum(a.days.values()), a.usage['input_tokens']), (count, 100 * count), state)
+        self.opencode({k: v for k, v in {**self.V1, **self.V2}.items() if k != 'session'}, rows[:3])
+        with self.assertRaises(sqlite3.Error):
+            self.opencode({'renamed_again': 'id'}, [])
+
+    def test_opencode_projects(self):
+        when, main, clone = int(datetime(2026, 5, 1, 12).timestamp() * 1000), self.root / 'main', self.root / 'clone'
+        a, b, worktree = self.root / 'a', self.root / 'b', self.root / 'worktree'
+        # Folders opened in OpenCode, in another agent and in Codex with a remote; the project row; projects.
+        for folders, others, known, project, count in [
+                ([main, worktree, main / 'app'], [main / 'app'], [], ('p', main), 1),
+                ([clone], [clone], [clone], ('p', main), 1),
+                ([main, worktree, clone], [clone], [clone], ('p', main), 1),
+                ([main, worktree], [worktree], [main], ('p', main), 1),
+                ([clone], [a], [clone, a], ('p', main), 1),
+                ([main / 'app'], [main / '.tmp/x'], [], ('p', main), 1),
+                (['app'], [main], [], ('p', main), 1),
+                ([a, b], [b], [], ('p', Path.home()), 2),
+                ([a, b], [b], [], ('global', main), 2)]:
+            activity = wrapped.Activity(2026)
+            for folder in known:
+                activity.add_origin(str(folder), 'git@example.com:me/repo.git')
+            for i, folder in enumerate(others):
+                activity.add(datetime(2026, 1, 1), f'other {i}', cwd=str(folder))
+            rows = [('project', *project, 'git')]
+            for i, folder in enumerate(folders):
+                rows += [('session_v2', str(i), project[0], None, folder, when),
+                         ('session_message', str(i), str(i), when, 'user', {'text': 'go'})]
+            self.opencode(self.V2, rows, activity)
+            total = len(folders) + len(others)
+            self.assertEqual(activity.project_counts(), {'projects': count, 'sessions_with_project': total}, (folders, project))
+            if folders == [clone]:
+                self.assertEqual(activity.project_by_session['0'], wrapped.project_key(str(clone)))
+
+    def test_opencode_links_projects_of_all_sources(self):
+        when = int(datetime(2026, 5, 1, 12).timestamp() * 1000)
+        stats = self.collect_opencode([
+            ('project', 'p', self.root / 'main', 'git'), ('session_v2', 's', 'p', None, self.root / 'main/app', when),
+            ('session_message', 's', '1', when, 'user', {'text': 'go'})], {'a': self.root / 'main', 'b': self.root / 'main/app'})
+        self.assertEqual({k: v['projects'] for k, v in stats['sources'].items()}, {'Claude Code': 1, 'OpenCode': 1})
+        self.assertEqual((stats['projects'], stats['sessions_with_project']), (1, 3))
+
     def test_claude_tokens_include_subagents_and_count_a_response_once(self):
         def answer(rid, model, out, when='2026-04-05T10:00:00', **usage):
             return {'type': 'assistant', 'timestamp': when, 'message': {
