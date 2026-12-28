@@ -344,6 +344,21 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(a.project_counts(), {'projects': 1, 'sessions_with_project': 1})
         self.assertNotIn('private', str(a.summary()))
 
+    def test_cursor_worktree_transcripts(self):
+        a = wrapped.Activity(2026)
+        folder = self.root / 'repo/.claude/worktrees/x'
+        metadata = self.root / 'storage/1/workspace.json'
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text(json.dumps({'folder': folder.as_uri()}), encoding='utf-8')
+        slug = re.sub('[^a-zA-Z0-9]+', '-', os.path.normcase(str(folder)).strip('/\\'))
+        transcript = self.root / 'projects' / slug / 'agent-transcripts/chat.jsonl'
+        transcript.parent.mkdir(parents=True)
+        transcript.touch()
+        a.add(datetime(2026, 3, 5), 'chat')
+        a.add(datetime(2026, 3, 5), 'main', cwd=str(self.root / 'repo'))
+        wrapped.cursor_workspaces(self.root / 'storage', self.root / 'projects', a)
+        self.assertEqual(a.project_counts(), {'projects': 1, 'sessions_with_project': 2})
+
     def test_project_coverage(self):
         a = wrapped.Activity(2026)
         when = datetime(2026, 5, 6)
@@ -356,6 +371,148 @@ class WrappedTest(unittest.TestCase):
         a.add(when.replace(year=2025), 'old', cwd=str(self.root / 'old'))
         self.assertEqual(a.project_counts(), {'projects': 2, 'sessions_with_project': 2})
         self.assertNotIn('same-name', str(a.summary()))
+
+    def test_claude_tokens_include_subagents_and_count_a_response_once(self):
+        def answer(rid, model, out, when='2026-04-05T10:00:00', **usage):
+            return {'type': 'assistant', 'timestamp': when, 'message': {
+                'id': rid, 'model': model, 'usage': {'input_tokens': 10, 'output_tokens': out, **usage}}}
+
+        def write(name, *rows):
+            path = self.root / '.claude/projects' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+
+        cache = {'cache_read_input_tokens': 1000, 'cache_creation_input_tokens': 300,
+                 'cache_creation': {'ephemeral_5m_input_tokens': 100, 'ephemeral_1h_input_tokens': 200}}
+        user = {'type': 'user', 'timestamp': '2026-04-05T10:00:00', 'message': {'content': 'private'}}
+        # Claude Code writes one line per content block; only the last has the final output count.
+        write('p/chat.jsonl', user, answer('a', 'claude-opus-5-5', 1, **cache), answer('a', 'claude-opus-5-5', 50, **cache),
+              answer('old', 'claude-opus-5-5', 7, when='2025-04-05T10:00:00'),
+              answer('error', '<synthetic>', 0), answer('b', 'private-model', 5))
+        write('p/fork.jsonl', answer('a', 'claude-opus-5-5', 50, **cache), answer('a', 'claude-opus-5-5', 1, **cache))
+        write('p/chat/subagents/agent-1.jsonl', dict(user, isSidechain=True), answer('c', 'claude-haiku-4-5-20251001', 20))
+        write('p/chat/subagents/workflows/w/agent-2.jsonl', answer('d', 'claude-haiku-5-5', 0, cache_read_input_tokens=100_000))
+        with patch.object(wrapped, 'desktop_data', return_value=self.root):
+            stats = wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
+        self.assertEqual(stats['messages'], 1)
+        self.assertEqual(stats['skipped_records_or_files'], 0)
+        self.assertEqual(stats['tokens'], {'input_tokens': 1310 + 10 + 10 + 100_010, 'cached_input_tokens': 101_000,
+                                           'output_tokens': 75, 'reasoning_output_tokens': 0})
+        self.assertEqual(stats['model_responses'], {'claude-opus-5-5': 1, 'claude-haiku-4-5': 1, 'claude-haiku-5-5': 1, 'other': 1})
+        cost = stats['sources']['Claude Code']['api_equivalent']['usd_by_model']
+        self.assertAlmostEqual(cost['claude-opus-5-5'], (10*4 + 100*5 + 200*8 + 1000*.20 + 50*20) / 1e6)
+        self.assertAlmostEqual(cost['claude-haiku-4-5'], (10*1 + 20*5) / 1e6)
+        self.assertAlmostEqual(cost['claude-haiku-5-5'], (10*.50 + 100_000*.05) / 1e6)
+        self.assertEqual(stats['api_equivalent']['unpriced_tokens'], 15)
+        self.assertEqual(stats['api_equivalent']['claude_rate_date'], wrapped.CLAUDE_RATE_DATE)
+        self.assertNotIn('private', str(stats))
+
+    def test_claude_prices_and_odd_usage(self):
+        cost = wrapped.api_cost
+        self.assertAlmostEqual(cost('claude-haiku-5-5', 100_000, 90_000, 200, (2000, 3000)),
+                               (5000*.10 + 2000*.125 + 3000*.20 + 90_000*.01 + 200*.50) / 1e6)
+        self.assertAlmostEqual(cost('claude-haiku-5-5', 100_001, 90_000, 200, (2000, 3000)),
+                               (5001*.50 + 2000*.625 + 3000*1 + 90_000*.05 + 200*2.50) / 1e6)
+        a, responses = wrapped.Activity(2026), {}
+        usage = {'input_tokens': 1, 'output_tokens': 5, 'cache_creation_input_tokens': 10,
+                 'cache_creation': {'ephemeral_1h_input_tokens': 30}, 'output_tokens_details': {'thinking_tokens': 9}}
+        wrapped.claude_usage({'timestamp': '2026-01-01T12:00:00', 'message': {'id': 'x', 'usage': usage}}, a, responses)
+        self.assertEqual(responses['x'][0], {'input_tokens': 11, 'cached_input_tokens': 0,
+                                             'output_tokens': 5, 'reasoning_output_tokens': 5})
+        self.assertEqual(responses['x'][2], (0, 10))
+
+    def test_unreadable_subagent_keeps_claude_history(self):
+        logs = self.root / 'projects'
+        (logs / 'p/chat/subagents').mkdir(parents=True)
+        (logs / 'p/chat/subagents/agent-1.jsonl').touch()
+        (logs / 'p/chat.jsonl').write_text(json.dumps(
+            {'type': 'user', 'timestamp': '2026-01-03T02:00:00', 'message': {'content': 'hi'}}), encoding='utf-8')
+        original = Path.open
+
+        def guarded(path, *args, **kwargs):
+            if path.name == 'agent-1.jsonl':
+                raise PermissionError
+            return original(path, *args, **kwargs)
+
+        a = wrapped.Activity(2026)
+        with patch.object(Path, 'open', guarded):
+            wrapped.claude_history(logs, a)
+        self.assertEqual((sum(a.days.values()), a.skipped), (1, 1))
+
+    def test_broken_git_metadata_keeps_the_chat(self):
+        for i, git in enumerate(('unknown', ['x'], None, {'repository_url': 5})):
+            self.rollout(f'chat-{i}', [('2026-01-03T02:00:00', {'type': 'user_message'})], git=git)
+        stats = wrapped.collect(self.home, 2026)[0].summary()
+        self.assertEqual((stats['sessions'], stats['skipped_records_or_files']), (4, 0))
+
+    def test_worktrees_and_clones_are_one_project(self):
+        when = '2026-01-03T02:00:00'
+        event = [(when, {'type': 'user_message'})]
+        repo = self.root / 'private-repo'
+        for i, (folder, url) in enumerate([
+                (repo, 'git@example.com:private/repo.git'),
+                (self.root / 'deleted-worktree', 'https://user:token@example.com/private/Repo'),
+                (self.root / 'clone/subfolder', 'ssh://git@example.com:22/private/repo.git/'),
+                (self.root / 'other', 'git@example.com:private/other.git'),
+                (self.root / 'local-only', None)]):
+            self.rollout(f'chat-{i}', event, cwd=str(folder), git={'repository_url': url} if url else None)
+        rows = [{'type': 'user', 'timestamp': when, 'sessionId': str(i), 'message': {'content': 'hi'}, 'cwd': str(cwd)}
+                for i, cwd in enumerate([repo / '.claude/worktrees/task', repo / '.tmp/bench/1', self.root / 'deleted-worktree'])]
+        logs = self.root / '.claude/projects/p/chat.jsonl'
+        logs.parent.mkdir(parents=True)
+        logs.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+        with patch.object(wrapped, 'desktop_data', return_value=self.root):
+            stats = wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
+        self.assertEqual((stats['projects'], stats['sessions_with_project']), (3, 8))
+        self.assertEqual(stats['sources']['Codex']['projects'], 3)
+        self.assertEqual(stats['sources']['Claude Code']['projects'], 1)
+        for secret in ('private', 'example.com', 'token@'):
+            self.assertNotIn(secret, str(stats))
+
+    def test_codex_database_origins(self):
+        ms = int(datetime(2026, 3, 1, 12).timestamp() * 1000)
+        with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db:
+            db.execute('CREATE TABLE threads(id TEXT, source TEXT, cwd TEXT, git_origin_url TEXT)')
+            db.executemany('INSERT INTO threads VALUES(?, ?, ?, ?)', [
+                (name, 'cli', str(self.root / name), 'git@example.com:me/repo.git') for name in ('main', 'worktree')])
+            db.commit()
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as db:
+            db.execute('CREATE TABLE thread_items(thread_id, item_id, item_type, created_at_ms)')
+            db.executemany('INSERT INTO thread_items VALUES(?,?,?,?)', [
+                (name, name, 'userMessage', ms) for name in ('main', 'worktree')])
+            db.commit()
+        self.assertEqual(wrapped.collect(self.home, 2026)[0].project_counts(), {'projects': 1, 'sessions_with_project': 2})
+
+    def test_hidden_folders_belong_to_a_known_project(self):
+        home = Path.home()
+        for folders, origins, projects in [
+                (['a', 'a/.worktrees/x', 'a/.tmp/bench/1'], {}, 1),
+                (['a/.claude/worktrees/x', 'a/.claude/worktrees/y'], {}, 1),
+                (['a', 'a/.claude/worktrees/x', 'clone'], dict.fromkeys(['a/.claude/worktrees/x', 'clone'], 'example.com:me/a'), 1),
+                ([home / '.dotfiles', home / '.dotfiles/.claude/worktrees/x'], {}, 1),
+                # A hidden folder can also hold unrelated projects.
+                (['.data/one', '.data/two'], {}, 2),
+                (['dev/a', 'dev/b', 'dev/.worktrees/a-x'], {'dev/a': 'example.com:me/a', 'dev/.worktrees/a-x': 'example.com:me/a'}, 2),
+                # Home is never a project, so nothing collapses into it.
+                ([home / '.claude/worktrees/x', home / '.claude/worktrees/y', home / '.codex/worktrees/1/a'], {}, 3)]:
+            a = wrapped.Activity(2026)
+            for folder, url in origins.items():
+                a.add_origin(str(self.root / folder), url)
+            for i, folder in enumerate(folders):
+                a.add(datetime(2026, 1, 1), i, cwd=str(self.root / folder))
+            self.assertEqual(a.project_counts()['projects'], projects, folders)
+
+    def test_origin_keys(self):
+        key = wrapped.origin_key
+        for url in ('git@example.com:Me/Repo.git', 'https://example.com/me/repo', 'https://u:token@example.com/me/repo.git/',
+                    'ssh://git@example.com:22/me/repo.git'):
+            self.assertEqual(key(url), 'example.com/me/repo')
+        self.assertEqual(key('git@example.com:12345/repo.git'), key('https://example.com/12345/repo'))
+        self.assertEqual(key(str(self.root / 'mirror')), key((self.root / 'mirror').as_uri()))
+        self.assertIsNotNone(key(str(self.root / 'mirror')))
+        self.assertEqual(key('git@example.com:/srv/a.git'), key('ssh://git@example.com/srv/a.git'))
+        for url in (None, '', '../repo', 5):
+            self.assertIsNone(key(url))
 
     def test_sparse_history_and_concurrency(self):
         self.rollout('tiny', [('2026-02-01T10:00:00', {'type': 'user_message'})])
