@@ -1038,23 +1038,46 @@ def antigravity_history(root, activity, mirrored):
     # Child descriptor filenames are conversation IDs. Do not follow paths in logs.
     children = {p.stem for p in files(root, 'brain/*/.system_generated/subagents/*.json')}
     excluded = children | mirrored
+    seen_transcripts = set()
     for filename in ('transcript_full.jsonl', 'transcript.jsonl'):
         for path in files(root, 'brain/*/.system_generated/logs/' + filename):
             tid = path.parents[2].name
-            if tid in excluded or tid in activity.sessions:
+            if tid in mirrored or tid in seen_transcripts:
                 continue
+            is_child = tid in children
+            had_record = False
             for row in session_records(path, activity):
-                if (row.get('type') or row.get('event')) != 'USER_INPUT' or row.get('source', 'USER') != 'USER':
-                    continue
-                content = row.get('content')
-                if isinstance(content, str) and '<USER_REQUEST>' in content:
-                    content = content.partition('<USER_REQUEST>')[2].partition('</USER_REQUEST>')[0].strip()
-                index = row.get('step_index')
-                key = f'{tid}:{index}' if isinstance(index, int) else None
+                had_record = True
+                kind = row.get('type') or row.get('event')
                 raw = row.get('created_at')
                 if isinstance(raw, str):  # Python 3.9 expects three or six fractional digits.
                     raw = re.sub(r'(\.\d{6})\d+', r'\1', raw)
-                add_input(activity, raw, tid, key, content)
+                index = row.get('step_index')
+                if kind == 'USER_INPUT':
+                    if is_child or row.get('source', 'USER') not in ('USER', 'USER_EXPLICIT'):
+                        continue
+                    content = row.get('content')
+                    if isinstance(content, str) and '<USER_REQUEST>' in content:
+                        content = content.partition('<USER_REQUEST>')[2].partition('</USER_REQUEST>')[0].strip()
+                    key = f'{tid}:{index}' if isinstance(index, int) else None
+                    add_input(activity, raw, tid, key, content)
+                elif kind == 'PLANNER_RESPONSE' and isinstance(index, int) and raw is not None:
+                    try:
+                        when = stamp(raw)
+                    except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+                        activity.skipped += 1
+                        continue
+                    if when.year != activity.year:
+                        continue
+                    fresh, cached, output = (row.get(k) or 0 for k in ('input_tokens', 'cache_read_tokens',
+                                                                       'output_tokens'))
+                    if not all(type(v) is int and v >= 0 for v in (fresh, cached, output)):
+                        continue
+                    activity.token_record({'response_id': f'ag:{tid}:{index}', 'usage': {
+                        'input_tokens': fresh + cached, 'cached_input_tokens': cached,
+                        'output_tokens': output, 'reasoning_output_tokens': 0}}, row.get('model'))
+            if had_record:
+                seen_transcripts.add(tid)
 
     # CLI history also survives deleted transcripts. Use it once per conversation.
     transcripts = set(activity.sessions)
@@ -1070,6 +1093,7 @@ def antigravity_history(root, activity, mirrored):
                     activity.project_by_session.setdefault(tid, project)
             elif row.get('type') != 'slash_command' and row.get('display'):
                 add_input(activity, row.get('timestamp'), tid, content=row['display'], cwd=cwd)
+    mirrored.update(seen_transcripts)
 
 
 def copilot_history(root, activity):
