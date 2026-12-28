@@ -511,7 +511,7 @@ class WrappedTest(unittest.TestCase):
         with closing(sqlite3.connect(root / 'db.sqlite')) as db:
             db.executescript('''CREATE TABLE session(id,parent_id,directory,time_deleted);
                 CREATE TABLE session_input(session_id,time_created,id,kind,status,payload);
-                INSERT INTO session VALUES ('a',NULL,'/private/project',NULL), ('b','a',NULL,NULL),
+                INSERT INTO session VALUES ('a',NULL,NULL,NULL), ('b','a',NULL,NULL),
                     ('c',NULL,NULL,1);
                 INSERT INTO session_input VALUES
                     ('a',1767427200000,'u','sendText','promoted','{"text":"yes"}'),
@@ -522,6 +522,8 @@ class WrappedTest(unittest.TestCase):
                     ('c',1767427200000,'d','sendText','promoted','{}'),
                     ('a',1767427200000,'x','sendText','promoted','broken'),
                     ('a',1700000000000,'y','sendText','promoted','{}');''')
+            db.execute("UPDATE session SET directory=? WHERE id='a'", (str(self.root / 'project'),))
+            db.commit()
             stats = wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
             self.assertEqual(stats['sources']['ZCode']['messages'], 2)
             self.assertEqual(stats['sessions'], 1)
