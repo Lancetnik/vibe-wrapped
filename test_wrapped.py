@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import wrapped
+from scripts.update_prices import catalog
 
 
 class PromptTest(unittest.TestCase):
@@ -164,6 +165,87 @@ class WrappedTest(unittest.TestCase):
             self.assertEqual(stats['months'][2], 2)
             self.assertEqual(stats['projects'], 1)
             self.assertEqual(stats['sessions_with_project'], 1)
+
+    def test_models_dev_cross_check_matches_only_common_responses(self):
+        rates = {'openai': {'gpt-5.4': {'input': 3, 'output': 15}},
+                 'router': {'gpt-5.4': {'input': 4, 'output': 15}}}
+        a = wrapped.Activity(2026)
+        a.add(datetime(2026, 1, 1), 'chat')
+        with patch.object(wrapped, 'price_catalog', return_value=rates):
+            event = {'response_id': 'a', 'usage': {'input_tokens': 100000}}
+            a.token_record(event, 'gpt-5.4', provider='openai-codex')
+            a.token_record(event, 'gpt-5.4')
+            a.token_record(dict(event, response_id='b'), 'gpt-5.4', provider='router')
+            a.token_record(dict(event, response_id='c'), 'gpt-5.5')
+            a.token_record(dict(event, response_id='d'), 'private-model', provider='private-service')
+        a.usage['unsplit_tokens'] += 10
+        merged = wrapped.Activity(2026)
+        merged.merge('Pi', a)
+        stats = merged.summary()
+        estimate = stats['api_equivalent']
+        self.assertEqual(estimate['standard_usd'], 1.15)
+        self.assertEqual(estimate['unpriced_tokens'], 100010)
+        self.assertEqual(estimate['models_dev'], {
+            'rate_date': wrapped.MODELS_DEV_DATE, 'priced_tokens': 200000, 'usd': .7,
+            'compared_tokens': 100000, 'direct_usd': .25, 'compared_usd': .3, 'delta_usd': .05})
+        self.assertNotIn('private', str(stats))
+        for ru in (True, False):
+            page = wrapped.report(dict(stats, title='Test', source='all'), {}, ru)
+            self.assertIn('models.dev', page)
+            self.assertIn('+$0.05', page)
+
+    def test_models_dev_tiers_cache_and_reasoning(self):
+        base = {'input': 1, 'output': 2, 'context_over_200k': {'input': 99, 'output': 99},
+                'tiers': [{'tier': {'type': 'context', 'size': 272000}, 'input': 3, 'output': 4,
+                           'cache_read': .1, 'cache_write': 5, 'reasoning': 6}]}
+        def prices(cost):
+            model = {'modalities': {'input': ['text'], 'output': ['text']}, 'cost': cost}
+            return catalog({'router': {'models': {'model': model}}})
+        rate = prices(base)['router']['model']
+        counts = dict(input_tokens=272000, cached_input_tokens=20, output_tokens=30, reasoning_output_tokens=10)
+        self.assertAlmostEqual(wrapped.catalog_cost(rate, counts, (5, 0)), .27206)
+        counts['input_tokens'] += 1
+        self.assertAlmostEqual(wrapped.catalog_cost(rate, counts, (5, 3)),
+                               (271973*3 + 20*.1 + 5*5 + 3*6 + 20*4 + 10*6) / 1e6)
+        self.assertFalse(prices({'input': 0, 'output': 0}))
+        for invalid in (-1, float('nan'), True):
+            with self.assertRaises(ValueError):
+                prices(dict(base, input=invalid))
+
+    def test_models_dev_embedded_prices_are_reachable(self):
+        prices = wrapped.price_catalog()
+        self.assertIn('openrouter', prices)
+        for provider, models in prices.items():
+            for name, rate in models.items():
+                self.assertEqual(wrapped.resolve_model(name, provider)[2], rate, (provider, name))
+
+    def test_models_dev_provider_selection(self):
+        rate = {'input': 1, 'output': 2}
+        prices = {'google': {'same': rate, 'unique': rate}, 'openai': {'same': rate},
+                  'openrouter': {'google/unique': {'input': 4, 'output': 5}}}
+        with patch.object(wrapped, 'price_catalog', return_value=prices):
+            self.assertEqual(wrapped.resolve_model('same', None), ('other', None, None))
+            self.assertEqual(wrapped.resolve_model('same', 'google')[0], 'google/same')
+            self.assertEqual(wrapped.resolve_model('unique', 'private')[0], 'google/unique')
+            self.assertEqual(wrapped.resolve_model('openrouter/google/unique', None)[2]['input'], 4)
+            a = wrapped.Activity(2026)
+            tokens = {'input': 100, 'output': 10}
+            wrapped.opencode_usage(a, '1', dict(modelID='google/unique', providerID='openrouter', tokens=tokens))
+            wrapped.opencode_usage(a, '2', dict(model={'id': 'same', 'providerID': 'google'}, tokens=tokens))
+            self.assertEqual(a.estimate()['usd_by_model'], {'openrouter/google/unique': .00045, 'google/same': .00012})
+            self.assertEqual(a.estimate()['models_dev']['compared_tokens'], 0)
+
+    def test_pi_uses_provider_and_cache_write_rate(self):
+        ms = 1767427200000
+        self.write_records('.pi/agent/sessions/p/1.jsonl',
+                           {'type': 'message', 'id': 'a', 'message': {'role': 'user', 'timestamp': ms}},
+                           {'type': 'message', 'id': 'b', 'message': {
+                               'role': 'assistant', 'timestamp': ms, 'provider': 'openrouter', 'model': 'vendor/test',
+                               'usage': {'input': 10, 'cacheRead': 40, 'cacheWrite': 20, 'output': 10}}})
+        rate = {'input': 2, 'cache_read': .5, 'cache_write': 3, 'output': 4}
+        with patch.object(wrapped, 'price_catalog', return_value={'openrouter': {'vendor/test': rate}}):
+            s = self.collected_stats()
+        self.assertEqual(s['sources']['Pi']['api_equivalent']['usd_by_model'], {'openrouter/vendor/test': .00014})
 
     def test_pricing_per_response_and_partial_coverage(self):
         a = wrapped.Activity(2026)
@@ -399,6 +481,7 @@ class WrappedTest(unittest.TestCase):
                  'input_tokens': 100, 'cache_read_tokens': 900, 'output_tokens': 50}
         old_reply = dict(reply, step_index=3, created_at='2025-06-01T12:00:00Z', input_tokens=9999)
         child_reply = dict(reply, step_index=2, input_tokens=40, cache_read_tokens=160, output_tokens=20)
+        self.write_records(cli + 'brain/shared/.system_generated/logs/transcript_full.jsonl', {'type': 'METADATA'})
         self.write_records(cli + 'brain/shared/.system_generated/logs/transcript.jsonl', user, reply)
         self.write_records(ide + 'brain/shared/.system_generated/logs/transcript.jsonl', user, reply)
         self.write_records(ide + 'brain/main/.system_generated/logs/transcript.jsonl', user, reply, old_reply)
@@ -409,6 +492,8 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(s['sources']['Antigravity CLI']['tokens'], 1050)
         self.assertEqual(s['sources']['Antigravity']['messages'], 1)
         self.assertEqual(s['sources']['Antigravity']['tokens'], 1270)
+        self.assertEqual(s['model_responses'], {'google/gemini-4-neon': 3})
+        self.assertEqual(s['api_equivalent']['models_dev']['priced_tokens'], 2320)
         self.assertEqual(s['tokens'], {'input_tokens': 2200, 'cached_input_tokens': 1960,
                                        'output_tokens': 120, 'reasoning_output_tokens': 0})
 
