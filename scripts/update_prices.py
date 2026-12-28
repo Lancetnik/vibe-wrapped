@@ -69,6 +69,21 @@ def compare(prices, direct_rates):
     print("\nMissing direct rates:", ', '.join(missing) or 'none')
 
 
+def describe_changes(old, new):
+    """Make price changes reviewable without decoding a compressed patch."""
+    changes = []
+    for provider in sorted(old.keys() | new.keys()):
+        before, after = old.get(provider, {}), new.get(provider, {})
+        for model in sorted(before.keys() | after.keys()):
+            if before.get(model) != after.get(model):
+                changes.append([provider, model, before.get(model), after.get(model)])
+    print(f'\nChanged provider/model pairs: {len(changes)}')
+    if changes:
+        print('\nFirst 100 changes (provider, model, previous rates, new rates)\n')
+        for entry in changes[:100]:
+            print('    ' + json.dumps(entry, sort_keys=True))
+
+
 def main():
     import wrapped
 
@@ -80,7 +95,9 @@ def main():
         raise ValueError('Incomplete models.dev snapshot')
     print(f'{count} text prices across {len(prices)} providers')
     compare(prices, wrapped.RATES)
-    if prices == wrapped.price_catalog():
+    previous = wrapped.price_catalog()
+    describe_changes(previous, prices)
+    if prices == previous:
         return
     data = json.dumps(prices, sort_keys=True, separators=(',', ':')).encode()
     encoded = base64.encodebytes(zlib.compress(data, 9)).decode('ascii')
