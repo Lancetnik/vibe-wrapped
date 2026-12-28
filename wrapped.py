@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import math
 import os
@@ -19,6 +20,7 @@ from collections import Counter
 from contextlib import closing, suppress
 from datetime import date, datetime, timedelta
 from html import escape
+from itertools import chain
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -87,11 +89,20 @@ def api_cost(model, inputs, cached, outputs, writes=(0, 0)):
     return ((inputs - cached + .25 * short + long) * fresh + cached * hit + outputs * generated) / 1_000_000
 
 
-# Match whole words, not substrings like «страхуй» or «класс».
-SWEAR_WORD = re.compile(
-    r'\b(?:бля(?:ть|дь|ди|дский|дина)?|(?:за|на|по|о|ни|до)?ху(?:й|я|ю|ем|ево|евая|евает|еть|йн[яию])|'
-    r'(?:на|за|вы|про|от|до|под|разъ|объ)?еб(?:ать|ал[аио]?|ан[а-я]*|ись|ет|ут|ешь|ну[а-я]*)|'
-    r'пизд(?:а|ец|еть|ит|ишь|ят|ой|юк|ат[а-я]*)|fuck(?:ing|ed|s|er)?|shit(?:ty)?|bullshit)\b')
+# Whole words only. Limit prefixes so «страхуй» and «употреблять» stay out.
+# language_stats folds ё to е before matching.
+SWEAR_WORD = re.compile(r'''
+    \b(?:
+        бля(?:ть|д[а-я]*)?
+      | д[оа]лб[оа]еб[а-я]*
+      | (?:на|за|вы|про|от|до|подъ?|разъ|объ|съ|въ|у|по|пере|надо)?еб(?:[аеилну][а-я]*)?
+      | (?:за|на|по|о|а|ни|не|до|от|в)?ху[йяюе][а-я]*
+      | (?:за|на|по|о|от|до|с|рас|про|вы)?пизд[а-я]* | пздц
+      | (?:мудак|мудач|мудил|пид[оа]р|г[ао]ндон|ублюд|гнид|мраз)[а-я]*
+      | сук(?:а|и|у|ой|ам|ами|ах)
+      | fuck(?:ing|ed|s|er)? | shit(?:ty)? | bullshit
+    )\b
+''', re.VERBOSE)
 
 
 def language_stats(content):
@@ -856,21 +867,155 @@ def claude_history(root, activity):
         activity.token_record({'response_id': rid, 'usage': usage}, model, writes)
 
 
-def gemini_history(root, activity):
-    for path in files(root, '*/chats/session-*.json'):
+def session_records(path, activity):
+    """Keep reading other sessions if one log disappears or is unreadable."""
+    try:
+        yield from records(path, activity)
+    except OSError:
+        activity.skipped += 1
+
+
+def session_metadata(path, activity):
+    if path.is_file() and not path.is_symlink():
         try:
             data = json.loads(path.read_bytes())
-        except (ValueError, RecursionError):
-            activity.skipped += 1
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError, RecursionError):
+            pass
+        activity.skipped += 1
+    return {}
+
+
+def gemini_history(root, activity):
+    # A resumed JSON session is copied to JSONL, including the original message IDs.
+    for path in files(root, '*/chats/session-*.json*'):
+        if path.suffix == '.jsonl':
+            messages = session_records(path, activity)
+            data = next(messages, {})
+            if data.get('type') == 'user':
+                messages = chain([data], messages)
+        elif path.suffix == '.json':
+            data = session_metadata(path, activity)
+            messages = data.get('messages')
+            if not isinstance(messages, list):
+                continue
+        else:
+            continue
+        if data.get('kind') == 'subagent':
             continue
         cwd = data.get('projectRoot')
         marker = path.parent.parent / '.project_root'
         if not cwd and marker.is_file() and not marker.is_symlink():
             with suppress(OSError, ValueError):
                 cwd = marker.read_text(encoding='utf-8').strip()
-        for msg in data.get('messages', []):
-            if msg.get('type') == 'user':
-                add_input(activity, msg.get('timestamp'), data.get('sessionId') or path.stem, msg.get('id'), msg, cwd)
+        for msg in messages:
+            if isinstance(msg, dict) and msg.get('type') == 'user':
+                content = msg.get('displayContent') or msg.get('content') or msg
+                add_input(activity, msg.get('timestamp'), data.get('sessionId') or path.stem, msg.get('id'), content, cwd)
+
+
+def qwen_history(root, activity):
+    for path in files(root, '*/chats/*.jsonl'):
+        for row in session_records(path, activity):
+            if (row.get('type') != 'user' or row.get('isSidechain') or row.get('isMeta')
+                    or row.get('externalInputKind') or row.get('subtype') or row.get('provenance') == 'system'):
+                continue
+            msg = row.get('message')
+            if not isinstance(msg, dict):
+                continue
+            parts = msg.get('parts', msg.get('content'))
+            if isinstance(parts, list) and any(isinstance(p, dict) and 'functionResponse' in p for p in parts):
+                continue
+            add_input(activity, row.get('timestamp'), row.get('sessionId') or path.stem,
+                      row.get('uuid'), parts, row.get('cwd'))
+
+
+def kimi_history(base, activity):
+    # Only the main wire stream contains user turns. Context snapshots repeat them.
+    # Kimi names workspace folders after the MD5 of the path in its local index.
+    folders = {}
+    for index in files(base / '.kimi', 'kimi.json'):
+        work_dirs = session_metadata(index, activity).get('work_dirs')
+        for item in work_dirs if isinstance(work_dirs, list) else ():
+            if isinstance(item, dict) and isinstance(item.get('path'), str):
+                cwd = item['path']
+                folders[hashlib.md5(cwd.encode(), usedforsecurity=False).hexdigest()] = cwd
+    for path in files(base / '.kimi', 'sessions/*/*/wire.jsonl'):
+        tid = path.parent.name
+        cwd = folders.get(path.parent.parent.name)
+        for row in session_records(path, activity):
+            msg = row.get('message')
+            if not isinstance(msg, dict) or msg.get('type') != 'TurnBegin':
+                continue
+            payload = msg.get('payload')
+            content = payload.get('user_input') if isinstance(payload, dict) else None
+            raw = row.get('timestamp')
+            # Legacy wire timestamps are Unix seconds, often fractional.
+            if isinstance(raw, (float, int)):
+                raw *= 1000
+            add_input(activity, raw, tid, content=content, cwd=cwd)
+
+    original = set(activity.sessions)
+    for pattern in ('sessions/*/*/agents/main/wire.jsonl', 'sessions/*/agents/main/wire.jsonl'):
+        for path in files(base / '.kimi-code', pattern):
+            folder = path.parents[2]
+            state = session_metadata(folder / 'state.json', activity)
+            custom = state.get('custom')
+            legacy = custom.get('kimi_cli_session_id') if isinstance(custom, dict) else None
+            tid = legacy if isinstance(legacy, str) and legacy else folder.name
+            cwd = state.get('cwd')
+            project = project_key(cwd)
+            if tid in original and project:
+                activity.project_by_session.setdefault(tid, project)
+            for row in session_records(path, activity):
+                if row.get('type') == 'config.update':
+                    cwd = row.get('cwd') or cwd
+                elif row.get('type') == 'turn.prompt':
+                    # The importer replays the old context at one synthetic timestamp.
+                    if tid in original and row.get('time') == state.get('createdAt'):
+                        continue
+                    origin = row.get('origin')
+                    if isinstance(origin, dict) and origin.get('kind') == 'user':
+                        add_input(activity, row.get('time'), tid, row.get('promptId'), row.get('input'), cwd)
+
+
+def antigravity_history(root, activity, mirrored):
+    # Child descriptor filenames are conversation IDs. Do not follow paths in logs.
+    children = {p.stem for p in files(root, 'brain/*/.system_generated/subagents/*.json')}
+    excluded = children | mirrored
+    for filename in ('transcript_full.jsonl', 'transcript.jsonl'):
+        for path in files(root, 'brain/*/.system_generated/logs/' + filename):
+            tid = path.parents[2].name
+            if tid in excluded or tid in activity.sessions:
+                continue
+            for row in session_records(path, activity):
+                if (row.get('type') or row.get('event')) != 'USER_INPUT' or row.get('source', 'USER') != 'USER':
+                    continue
+                content = row.get('content')
+                if isinstance(content, str) and '<USER_REQUEST>' in content:
+                    content = content.partition('<USER_REQUEST>')[2].partition('</USER_REQUEST>')[0].strip()
+                index = row.get('step_index')
+                key = f'{tid}:{index}' if isinstance(index, int) else None
+                raw = row.get('created_at')
+                if isinstance(raw, str):  # Python 3.9 expects three or six fractional digits.
+                    raw = re.sub(r'(\.\d{6})\d+', r'\1', raw)
+                add_input(activity, raw, tid, key, content)
+
+    # CLI history also survives deleted transcripts. Use it once per conversation.
+    transcripts = set(activity.sessions)
+    for path in files(root, 'history.jsonl'):
+        for row in session_records(path, activity):
+            tid = row.get('conversationId')
+            if not isinstance(tid, str) or not tid or tid in excluded:
+                continue
+            cwd = row.get('workspace')
+            if tid in transcripts:
+                project = project_key(cwd)
+                if project:
+                    activity.project_by_session.setdefault(tid, project)
+            elif row.get('type') != 'slash_command' and row.get('display'):
+                add_input(activity, row.get('timestamp'), tid, content=row['display'], cwd=cwd)
 
 
 def copilot_history(root, activity):
@@ -953,11 +1098,16 @@ def collect_all(home, year, *, user_home=None):
         ('Cursor', desktop / 'Cursor/User/globalStorage', cursor_history),
         ('VS Code', desktop / 'Code/User/workspaceStorage', vscode_history),
         ('Gemini CLI', base / '.gemini/tmp', gemini_history),
+        ('Qwen Code', base / '.qwen/projects', qwen_history),
+        ('Kimi', base, kimi_history),
+        ('Antigravity CLI', base / '.gemini/antigravity-cli', antigravity_history),
+        ('Antigravity', base / '.gemini/antigravity', antigravity_history),
         ('Copilot CLI', base / '.copilot/session-state', copilot_history),
         ('OpenCode', base / '.local/share/opencode', opencode_history),
         ('BB', base / '.bb', bb_history),
     ]
     sources, unavailable = {}, []
+    antigravity_sessions = set()
     for name, root, reader in stores:
         if reader is None:
             part = codex
@@ -974,6 +1124,9 @@ def collect_all(home, year, *, user_home=None):
                     bb_history(root, part, native)
                 elif reader is cursor_history:
                     cursor_history(root, part, base / '.cursor/projects')
+                elif reader is antigravity_history:
+                    antigravity_history(root, part, antigravity_sessions)
+                    antigravity_sessions.update(part.sessions)
                 else:
                     reader(root, part)
             except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
@@ -1090,7 +1243,7 @@ CARD_TITLES = {
     'agents': ('CHATS AND AGENTS', 'ЧАТЫ И АГЕНТЫ'),
     'tools': ('TOOL USE', 'ИНСТРУМЕНТЫ'),
     'context': ('CONTEXT WINDOW', 'ОКНО КОНТЕКСТА'),
-    'swearing': ('STRONG LANGUAGE', 'КРЕПКИЕ СЛОВА'),
+    'swearing': ('STRONG LANGUAGE', 'КРЕПКИЕ ВЫРАЖЕНИЯ'),
     'phrases': ('TOP SHORT MESSAGES', 'ЧАСТЫЕ РЕПЛИКИ'),
     'tokens': ('TOKEN USAGE', 'РАСХОД ТОКЕНОВ'),
     'credits': ('Made with Vibe Wrapped', 'Подготовлено с Vibe Wrapped'),
@@ -1391,8 +1544,9 @@ def _cards(a, s, ru):
             (t('MY CHATS', 'МОИХ ЧАТОВ'), codex['chats'])], PINK)
     if s['swearing']:
         sw = s['swearing']
-        yield 'swearing', metric_card(s, rate_label(sw), t('MESSAGES WITH SWEARING', 'СООБЩЕНИЙ С МАТОМ'), [
-            (t('WITH SWEARING', 'С МАТОМ'), sw['flagged']),
+        headline = t('MESSAGES WITH STRONG LANGUAGE', 'СООБЩЕНИЙ С КРЕПКИМИ ВЫРАЖЕНИЯМИ')
+        yield 'swearing', metric_card(s, rate_label(sw), headline, [
+            (t('FLAGGED MESSAGES', 'С РУГАТЕЛЬСТВАМИ'), sw['flagged']),
             (t('CHECKED', 'ПРОВЕРЕНО'), sw['checked'])], PINK)
     if s['phrases']:
         punctuation = {'.': t('PERIOD', 'ТОЧКА'), '?': t('QUESTION MARK', 'ЗНАК ВОПРОСА')}
@@ -1505,7 +1659,8 @@ def report(s, cards, ru):
         metrics.extend((k + ' / API', usd(v)) for k, v in estimate['usd_by_model'].items())
     if s['swearing']:
         sw = s['swearing']
-        metrics.append((t('Messages with swearing', 'Сообщений с матом') + f" · {sw['flagged']} / {sw['checked']}", rate_label(sw)))
+        label = t('Messages with strong language', 'Сообщений с крепкими выражениями')
+        metrics.append((f"{label} · {sw['flagged']} / {sw['checked']}", rate_label(sw)))
     if s['phrases']:
         metrics.extend((t(f'Messages: “{k}”', f'Сообщения «{k}»'), v) for k, v in s['phrases'].items())
     tiles = ''.join(f'<div><strong>{escape(fmt(v))}</strong>{escape(k)}</div>' for k, v in metrics if v is not None)

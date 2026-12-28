@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -246,12 +247,34 @@ class WrappedTest(unittest.TestCase):
                 for label in expected:
                     self.assertIn(label, labels)
 
+    def test_russian_strong_language(self):
+        words = (
+            'долбоёб долбоеб долбаёб долбоёбов долбоёбина долбоебизм долбоёбский '
+            'заебался заебись заебало ебашь ёбаный ебучий наёб проебали съебись разъебал '
+            'пизду пиздёж пиздить пиздец спиздили пздц блядский '
+            'охуел ахуеть хуйню хуёво нихуя нахуя хуярить '
+            'мудак мудаки мудила мудило пидор гандон ублюдок ублюдки гнида мразь сука'
+        )
+        for word in words.split():
+            with self.subTest(word=word):
+                self.assertEqual(wrapped.language_stats(f'Ну и {word.upper()}!'), (None, True))
+
+    def test_strong_language_excludes_substrings_and_markup(self):
+        for text in ('страхуй подстрахуй употреблять потреблять класс бляшка хулиган',
+                     'мудрость командир долбить мебель учебник набережная сук сукно',
+                     'test_долбоёб foo_пиздёж мразь_id shitake assignment',
+                     'проверь `заебался` и https://example.org/мудак',
+                     'пример\n```text\nдолбоебизм\n```\n  > охуел'):
+            with self.subTest(text=text):
+                self.assertEqual(wrapped.language_stats(text), (None, False))
+
     def test_swearing_counts_messages_not_words(self):
         path = self.rollout('chat', [])
         user = {'type': 'user_message', 'message': 'блядь fuck!'}
         agent = {'type': 'agent_message', 'message': 'fuck'}
         events = [('event_msg', user), ('turn_context', {'model': 'gpt-5.4'}), ('event_msg', agent),
-                  ('turn_context', {'model': 'gpt-6.1-sol'}), ('event_msg', user), ('event_msg', user),
+                  ('turn_context', {'model': 'gpt-6.1-sol'}), ('event_msg', user),
+                  ('event_msg', dict(user, message='долбоёб! охуел?')),
                   ('event_msg', agent), ('event_msg', dict(user, message='страхуй `fuck`\n> блять'))]
         with path.open('a', encoding='utf-8') as stream:
             for kind, data in events:
@@ -260,7 +283,109 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(s['swearing'], {'checked': 4, 'flagged': 3, 'percent': 75})
         self.assertIsNone(wrapped.swear_rate(0, 0))
         self.assertNotIn('блядь', str(s))
+        self.assertNotIn('долбоёб', str(s))
         self.assertNotIn('fuck', str(s))
+
+    def write_records(self, name, *rows):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        return path
+
+    def collected_stats(self):
+        with patch.object(wrapped, 'desktop_data', return_value=self.root):
+            return wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
+
+    def test_qwen_and_gemini_migrations(self):
+        when = '2026-03-20T14:00:00Z'
+        cwd = str(self.root / 'private-repo')
+        q = {'uuid': 'q', 'sessionId': 'original', 'timestamp': when, 'type': 'user',
+             'cwd': cwd, 'message': {'role': 'user', 'parts': [{'text': 'Да!'}]}}
+        self.write_records('.qwen/projects/a/chats/1.jsonl', q, dict(q, type='tool_result', uuid='t'),
+                           dict(q, uuid='z', message={'parts': [{'functionResponse': {}}]}),
+                           dict(q, uuid='s', isSidechain=True), dict(q, uuid='n', subtype='notification'),
+                           dict(q, uuid='a', subtype='agent_message'), dict(q, uuid='x', timestamp='2025-03-03'))
+        self.write_records('.qwen/projects/a/chats/2.jsonl', dict(q, sessionId='fork'),
+                           dict(q, sessionId='fork', uuid='q2', message={'parts': [{'text': 'private'}]}))
+        gem = '.gemini/tmp/p/chats/session-1.json'
+        user = {'id': 'g', 'timestamp': when, 'type': 'user', 'content': [{'text': 'нет'}]}
+        self.write_records(gem, {'sessionId': 'gem', 'messages': [user]})
+        path = self.write_records(gem+'l', {'sessionId': 'gem'}, user, {'$set': {'summary': 'x'}},
+                                  dict(user, type='gemini', id='answer'),
+                                  dict(user, id='g2', displayContent=[{'text': 'заебался'}]))
+        (path.parent.parent / '.project_root').write_text(cwd, encoding='utf-8')
+        with path.open('ab') as stream:
+            stream.write(b'{"broken":')
+        self.write_records('.gemini/tmp/p/chats/session-child.jsonl', {'kind': 'subagent'}, dict(user, id='child'))
+        s = self.collected_stats()
+        self.assertEqual((s['messages'], s['sessions'], s['projects']), (4, 3, 1))
+        self.assertEqual(s['sources']['Qwen Code']['chats'], 2)
+        self.assertEqual(s['sources']['Gemini CLI']['messages'], 2)
+        self.assertEqual(s['swearing'], {'checked': 4, 'flagged': 1, 'percent': 25})
+        self.assertEqual(s['phrases'], {'да': 1, 'нет': 1})
+        self.assertEqual(s['skipped_records_or_files'], 1)
+        self.assertNotIn('private', str(s))
+
+    def test_kimi_main_wire_and_migration(self):
+        now = 1778563950.73
+        ms = int(now*1000)
+        old = {'timestamp': now, 'message': {'type': 'TurnBegin', 'payload': {'user_input': [{'text': 'да'}]}}}
+        self.write_records('.kimi/sessions/hash/private-old/wire.jsonl', old, dict(old, timestamp=now+120),
+                           dict(old, message={'type': 'StepBegin'}))
+        root = '.kimi-code/sessions/wd/session_new/'
+        self.write_records(root+'state.json', {'cwd': str(self.root), 'createdAt': ms,
+                                                'custom': {'kimi_cli_session_id': 'private-old'}})
+        turn = {'type': 'turn.prompt', 'time': ms, 'input': [{'text': 'нет'}], 'origin': {'kind': 'user'}}
+        new = dict(turn, time=ms+300000, promptId='p')
+        self.write_records(root+'agents/main/wire.jsonl', turn, turn, new, new,
+                           dict(turn, time=ms+10, origin={'kind': 'system_trigger'}))
+        self.write_records(root+'agents/agent-1/wire.jsonl', new)
+        self.write_records('.kimi-code/sessions/private-other/agents/main/wire.jsonl',
+                           {'type': 'config.update', 'cwd': str(self.root)}, turn)
+        s = self.collected_stats()
+        self.assertEqual((s['sources']['Kimi']['messages'], s['sessions'], s['projects']), (4, 2, 1))
+        self.assertEqual(s['phrases'], {'да': 2, 'нет': 2})
+        self.assertNotIn('private', str(s))
+
+    def test_kimi_legacy_project_lookup(self):
+        project = str(self.root / 'private-проект')
+        folder = hashlib.md5(project.encode(), usedforsecurity=False).hexdigest()
+        self.write_records('.kimi/kimi.json', {'work_dirs': [{'path': project}]})
+        self.write_records(f'.kimi/sessions/{folder}/old/wire.jsonl', {
+            'timestamp': 1778563950.73, 'message': {'type': 'TurnBegin', 'payload': {'user_input': 'да'}}})
+        self.write_records(f'.kimi/sessions/{folder}/old/subagents/child/wire.jsonl', {
+            'timestamp': 1778563950.74, 'message': {'type': 'TurnBegin', 'payload': {'user_input': 'нет'}}})
+        s = self.collected_stats()
+        self.assertEqual((s['messages'], s['projects']), (1, 1))
+        self.assertNotIn('private', str(s))
+        self.assertNotIn(folder, str(s))
+
+    def test_antigravity_transcript_mirrors_and_history_fallback(self):
+        cli = '.gemini/antigravity-cli/'
+        ide = '.gemini/antigravity/'
+        log = 'brain/private-id/.system_generated/logs/transcript.jsonl'
+        row = {'source': 'USER', 'type': 'USER_INPUT', 'step_index': 1, 'created_at': '2026-06-05T05:10:00.123456789Z',
+               'content': '<ADDITIONAL_METADATA>fuck</ADDITIONAL_METADATA><USER_REQUEST>да</USER_REQUEST>'}
+        self.write_records(cli+log, row)
+        self.write_records(cli+log.replace('transcript.', 'transcript_full.'), row, row,
+                           dict(row, step_index=2, content='нет'), dict(row, step_index=3, source='SYSTEM'),
+                           dict(row, step_index=4, type='PLANNER_RESPONSE'))
+        self.write_records(ide+log, row)
+        self.write_records(ide+log.replace('private-id', 'other'), row)
+        self.write_records(ide+'brain/other/.system_generated/subagents/child.json', {'conversationId': 'child'})
+        self.write_records(ide+log.replace('private-id', 'child'), row)
+        history = {'display': 'private', 'timestamp': 1778563950000, 'workspace': str(self.root),
+                   'conversationId': 'private-id'}
+        self.write_records(cli+'history.jsonl', history, dict(history, conversationId='fallback'),
+                           dict(history, conversationId='fallback', timestamp=1778563951000),
+                           dict(history, conversationId='cmd', type='slash_command'), dict(history, conversationId=None))
+        s = self.collected_stats()
+        self.assertEqual((s['messages'], s['sessions'], s['sessions_with_project']), (5, 3, 2))
+        self.assertEqual(s['sources']['Antigravity CLI']['messages'], 4)
+        self.assertEqual(s['sources']['Antigravity']['messages'], 1)
+        self.assertEqual(s['phrases'], {'да': 2, 'нет': 1})
+        self.assertEqual(s['swearing']['flagged'], 0)
+        self.assertNotIn('private', str(s))
 
     def test_all_sources_and_bb_mirrors(self):
         when = '2026-01-03T02:00:00'
@@ -268,10 +393,7 @@ class WrappedTest(unittest.TestCase):
         project = self.root / 'private folder'
         self.rollout('native', [(when, {'type': 'user_message'})], cwd=str(project))
 
-        def write(name, *rows):
-            target = self.root / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf-8')
+        write = self.write_records
 
         def store(name, script):
             target = self.root / name
@@ -289,6 +411,13 @@ class WrappedTest(unittest.TestCase):
         write('.bb/plugins/provider-pi/bridge-data/sessions/pi-1.jsonl', pi, pi, answer)
         write('.copilot/session-state/1/events.jsonl', {'type': 'user.message', 'timestamp': when})
         write('.gemini/tmp/a/chats/session-1.json', {'messages': [{'type': 'user', 'timestamp': when}]})
+        write('.qwen/projects/a/chats/one.jsonl', {'type': 'user', 'timestamp': when,
+                                                   'message': {'parts': [{'text': 'private'}]}})
+        write('.kimi/sessions/p/one/wire.jsonl', {'timestamp': ms/1000, 'message': {
+            'type': 'TurnBegin', 'payload': {'user_input': 'private'}}})
+        write('.gemini/antigravity-cli/history.jsonl', {'timestamp': ms, 'conversationId': 'one', 'display': 'private'})
+        write('.gemini/antigravity/brain/two/.system_generated/logs/transcript.jsonl',
+              {'type': 'USER_INPUT', 'created_at': when, 'content': 'private'})
         write('Code/User/workspaceStorage/1/workspace.json', {'folder': project.as_uri()})
         write('Code/User/workspaceStorage/1/chatSessions/c.json', {'requests': [{'timestamp': ms}]})
         store('Cursor/User/globalStorage/state.vscdb', '''CREATE TABLE cursorDiskKV(key, value);
@@ -312,8 +441,8 @@ class WrappedTest(unittest.TestCase):
         stats = a.summary()
         stats['source'] = source
         self.assertEqual(stats['unavailable'], [])
-        self.assertEqual((stats['messages'], stats['sessions']), (9, 9))
-        self.assertEqual(stats['swearing']['checked'], 1)
+        self.assertEqual((len(stats['sources']), stats['messages'], stats['sessions']), (13, 13, 13))
+        self.assertEqual(stats['swearing']['checked'], 5)
         self.assertEqual((stats['projects'], stats['sessions_with_project']), (2, 5))
         self.assertEqual(stats['sources']['BB']['projects'], 1)
         self.assertIsNone(stats['sources']['Cursor']['projects'])
@@ -619,6 +748,7 @@ class WrappedTest(unittest.TestCase):
                 title = wrapped.card_title(Path(filename).stem, lang == 'ru')
                 self.assertIn(f'alt="{title}"', page)
             self.assertIn('Сообщения «ok»' if lang == 'ru' else 'Messages: “ok”', page)
+            self.assertIn('Сообщений с крепкими выражениями' if lang == 'ru' else 'Messages with strong language', page)
             self.assertIn('href="https://t.me/fastnewsdev"', page)
             self.assertIn('href="https://github.com/Lancetnik/vibe-wrapped#', page)
             self.assertIn('<title>Vibe Wrapped 2026</title>', page)
