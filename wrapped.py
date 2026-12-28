@@ -207,6 +207,8 @@ class Activity:
         self.costs = Counter()
         self.responses = set()
         self.rollouts = set()
+        self.thread_tokens = {}
+        self.excluded_threads = set()
         self.native = False
         self.sources = {}
         self.unavailable = []
@@ -296,22 +298,31 @@ class Activity:
                 'messages_06_to_noon': sum(self.hours[h] for h in range(6, 12))}
 
     def token_record(self, payload, model, writes=(0, 0)):
+        """Return whether a response is covered, including copies already counted."""
         rid = payload.get('response_id')
         usage = payload.get('usage')
-        if not isinstance(rid, str) or not rid or rid in self.responses or not isinstance(usage, dict):
-            return
+        if not isinstance(rid, str) or not rid:
+            return False
+        if rid in self.responses:
+            return True
+        if not isinstance(usage, dict):
+            return False
         counts = {k: usage.get(k, 0) for k in ('input_tokens', 'cached_input_tokens',
                                                 'output_tokens', 'reasoning_output_tokens')}
         if not all(type(v) is int and 0 <= v < 10**12 for v in counts.values()):
-            return
+            return False
         if (counts['cached_input_tokens'] > counts['input_tokens'] or
                 counts['reasoning_output_tokens'] > counts['output_tokens'] or not any(counts.values())):
-            return
+            return False
         self.responses.add(rid)
         self.usage.update(counts)
         model = model if isinstance(model, str) and model in MODELS else 'other'
         self.models[model] += 1
         self.price(model, counts, writes=writes)
+        return True
+
+    def total_tokens(self):
+        return self.usage['input_tokens'] + self.usage['output_tokens'] + self.usage['unsplit_tokens']
 
     def price(self, model, counts, times=1, writes=(0, 0)):
         inputs, outputs = counts['input_tokens'], counts['output_tokens']
@@ -326,7 +337,7 @@ class Activity:
         return {'standard_usd': round(sum(self.costs.values()), 8), 'rate_date': RATE_DATE,
                 'claude_rate_date': CLAUDE_RATE_DATE,
                 'priced_tokens': self.priced_tokens,
-                'unpriced_tokens': self.usage['input_tokens'] + self.usage['output_tokens'] - self.priced_tokens,
+                'unpriced_tokens': self.total_tokens() - self.priced_tokens,
                 'usd_by_model': {k: round(v, 8) for k, v in self.costs.items()}}
 
     def summary(self):
@@ -372,7 +383,9 @@ class Activity:
         }
 
 
-def role(source):
+def role(source, thread_source=None):
+    if thread_source in ('internal', 'guardian_review', 'memory_consolidation'):
+        return None
     if isinstance(source, str) and source.lstrip().startswith(('{', '"')):
         try:
             source = json.loads(source)
@@ -382,10 +395,10 @@ def role(source):
         sub = source.get('subagent')
         if 'internal' in source or sub == 'guardian' or (isinstance(sub, dict) and sub.get('other') == 'guardian'):
             return None
-        return 'subagent' if sub is not None else 'main'
+        return 'subagent' if sub is not None or thread_source == 'subagent' else 'main'
     if source in ('internal', 'guardian_review', 'memory_consolidation'):
         return None
-    return 'subagent' if source == 'subagent' else 'main'
+    return 'subagent' if source == 'subagent' or thread_source == 'subagent' else 'main'
 
 
 def latest(home, prefix):
@@ -394,23 +407,58 @@ def latest(home, prefix):
     return versions[max(versions)] if versions else None
 
 
+def epoch_ms(ms, seconds):
+    if isinstance(ms, (int, float)):
+        return ms
+    if isinstance(seconds, (int, float)):
+        return seconds * 1000
+    return None
+
+
 def sqlite_activity(home, year):
     """Request content only for user messages, not commands or model replies."""
     activity = Activity(year)
     state, history = latest(home, 'state_'), latest(home, 'thread_history_')
     if not state or not history:
         return activity
+    start, end = [int(datetime(y, 1, 1).timestamp()) * 1000 for y in (year, year + 1)]
+    undated_tokens = {}
     with closing(sqlite3.connect(state.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         fields = {r[1] for r in db.execute('PRAGMA table_info(threads)')}
-        cwd, origin = (name if name in fields else 'NULL' for name in ('cwd', 'git_origin_url'))
+        cols = [name if name in fields else 'NULL'
+                for name in ('thread_source', 'cwd', 'git_origin_url', 'tokens_used',
+                             'created_at_ms', 'created_at', 'updated_at_ms', 'updated_at')]
         threads = {}
-        for tid, source, folder, url in db.execute(f'SELECT id, source, {cwd}, {origin} FROM threads'):
-            threads[tid] = role(source), folder
+        rows = db.execute(f"SELECT id, source, {', '.join(cols)} FROM threads")
+        for tid, source, thread_source, folder, url, tok, created_ms, created_s, updated_ms, updated_s in rows:
+            kind = role(source, thread_source)
+            if not kind:
+                activity.excluded_threads.add(tid)
+                continue
+            threads[tid] = kind, folder
             activity.add_origin(folder, url)
-    start, end = [int(datetime(y, 1, 1).timestamp()) * 1000 for y in (year, year + 1)]
+            if type(tok) is not int or not (0 < tok < 10**13):
+                continue
+            # tokens_used is a lifetime total. Never prorate it across years.
+            created = epoch_ms(created_ms, created_s)
+            updated = epoch_ms(updated_ms, updated_s)
+            if any(t is not None and not start <= t < end for t in (created, updated)):
+                continue
+            if created is None:
+                undated_tokens[tid] = tok
+            else:
+                activity.thread_tokens[tid] = tok
     with closing(sqlite3.connect(history.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
+        # Older databases can lack either timestamp. Check history outside the
+        # report window without reading its contents.
+        if activity.thread_tokens or undated_tokens:
+            outside = db.execute('''SELECT DISTINCT thread_id FROM thread_items
+                                    WHERE created_at_ms < ? OR created_at_ms >= ?''', (start, end))
+            for (tid,) in outside:
+                activity.thread_tokens.pop(tid, None)
+                undated_tokens.pop(tid, None)
         columns = {r[1] for r in db.execute('PRAGMA table_info(thread_items)')}
         if 'item_json' in columns:
             rows = db.execute('''SELECT thread_id, item_id, created_at_ms, item_type,
@@ -425,6 +473,8 @@ def sqlite_activity(home, year):
             kind, cwd = threads.get(tid, (None, None))
             if not kind:
                 continue
+            if tid in undated_tokens:
+                activity.thread_tokens[tid] = undated_tokens[tid]
             if kind == 'subagent':
                 activity.subs.add(tid)
             if typ == 'userMessage' and kind == 'main':
@@ -467,15 +517,6 @@ def input_id(data):
     return None
 
 
-def session_role(meta):
-    kind = role(meta.get('source'))
-    if not kind or meta.get('thread_source') in ('guardian_review', 'memory_consolidation'):
-        return None
-    if meta.get('thread_source') == 'subagent':
-        return 'subagent'
-    return kind
-
-
 def rollout_events(path, activity):
     wanted = [b'"session_meta"', b'"turn_context"', b'"token_usage_record"']
     if not activity.native:
@@ -513,12 +554,16 @@ def read_rollout(path, activity):
         try:
             typ = event['type']
             if typ == 'session_meta':
-                kind = session_role(data)
-                if not kind:
-                    return
                 cwd = data.get('cwd')
                 thread = data.get('id') or thread
-                if not isinstance(thread, str) or thread in activity.rollouts:
+                if not isinstance(thread, str) or thread in activity.excluded_threads:
+                    return
+                kind = role(data.get('source'), data.get('thread_source'))
+                if not kind:
+                    activity.thread_tokens.pop(thread, None)
+                    activity.excluded_threads.add(thread)
+                    return
+                if thread in activity.rollouts:
                     return
                 activity.rollouts.add(thread)
                 git = data.get('git')
@@ -533,10 +578,14 @@ def read_rollout(path, activity):
                 continue
             when = local_time(event['timestamp'])
             ordinal = event.get('ordinal')
-            if when.year != activity.year or (born and when < born) or (ordinal is not None and ordinal < cutoff):
+            if (born and when < born) or (ordinal is not None and ordinal < cutoff):
                 continue
-            if typ == 'token_usage_record':
-                activity.token_record(data, data.get('model') or model)
+            if when.year != activity.year:
+                if typ == 'token_usage_record':
+                    activity.thread_tokens.pop(thread, None)
+                continue
+            if typ == 'token_usage_record' and activity.token_record(data, data.get('model') or model):
+                activity.thread_tokens.pop(thread, None)
             if activity.native:
                 continue
             if kind == 'subagent':
@@ -571,9 +620,12 @@ def collect(home, year):
     try:
         activity = sqlite_activity(home, year)
     except sqlite3.Error:
-        activity = None
-    if not activity or not activity.native:
         activity = Activity(year)
+    if not activity.native:
+        # Keep service-thread exclusions even if only rollouts have user messages.
+        fallback = Activity(year)
+        fallback.excluded_threads = activity.excluded_threads
+        activity = fallback
     for folder in ('sessions', 'archived_sessions'):
         root = home / folder
         if root.is_symlink():
@@ -584,6 +636,8 @@ def collect(home, year):
                     read_rollout(path, activity)
                 except OSError:
                     activity.skipped += 1
+    if activity.thread_tokens:
+        activity.usage['unsplit_tokens'] += sum(activity.thread_tokens.values())
     return activity, 'sqlite' if activity.native else 'jsonl'
 
 
@@ -1138,7 +1192,7 @@ def collect_all(home, year, *, user_home=None):
         native.update(part.sessions)
         result.merge(name, part)
         sources[name] = {'messages': sum(part.days.values()), 'chats': len(part.sessions), **part.project_counts(),
-                         'tokens': part.usage['input_tokens'] + part.usage['output_tokens'] or None,
+                         'tokens': part.total_tokens() or None,
                          'api_equivalent': part.estimate(), 'checked_messages': part.checked,
                          'first': str(min(part.days)), 'last': str(max(part.days))}
     result.sources = sources
@@ -1464,10 +1518,13 @@ def source_card(s, ru):
 
 def token_card(s, ru):
     u = s['tokens']
-    total = u['input_tokens'] + u['output_tokens']
-    cache = u['cached_input_tokens'] / u['input_tokens'] if u['input_tokens'] else None
-    rows = [('ВХОД' if ru else 'INPUT', u['input_tokens']), ('ВЫХОД' if ru else 'OUTPUT', u['output_tokens']),
-            ('ВХОД ИЗ КЕША' if ru else 'CACHED INPUT', f'{cache:.1%}' if cache is not None else None)]
+    inp, out, cached, unsplit = (u.get(k, 0) for k in ('input_tokens', 'output_tokens', 'cached_input_tokens',
+                                                       'unsplit_tokens'))
+    total = inp + out + unsplit
+    cache = cached / inp if inp else None
+    rows = ([('ВХОД' if ru else 'INPUT', inp), ('ВЫХОД' if ru else 'OUTPUT', out),
+             ('ВХОД ИЗ КЕША' if ru else 'CACHED INPUT', f'{cache:.1%}' if cache is not None else None)]
+            if (inp or out) else [('БЕЗ РАЗБИВКИ' if ru else 'TOTAL ONLY', unsplit)])
     estimate = s['api_equivalent']
     if not estimate:
         return metric_card(s, total, 'УЧТЕНО ТОКЕНОВ' if ru else 'RECORDED TOKENS', rows, LILAC, cache)
@@ -1646,11 +1703,15 @@ def report(s, cards, ru):
                         (t('Subagent operations', 'Операций субагентов'), s['tool_calls'].get('subagent'))])
     if s['tokens']:
         u = s['tokens']
-        metrics.extend([(t('Input tokens', 'Входных токенов'), u['input_tokens']),
-                        (t('Of which cached', 'Из них в кеше'), u['cached_input_tokens']),
-                        (t('Output tokens', 'Выходных токенов'), u['output_tokens']),
-                        (t('Of which reasoning', 'Из них на рассуждения'), u['reasoning_output_tokens'])])
-        metrics.extend((t('Responses: ', 'Ответов: ')+k, v) for k, v in s['model_responses'].items())
+        if u.get('input_tokens') or u.get('output_tokens'):
+            metrics.extend([(t('Input tokens', 'Входных токенов'), u.get('input_tokens', 0)),
+                            (t('Of which cached', 'Из них в кеше'), u.get('cached_input_tokens', 0)),
+                            (t('Output tokens', 'Выходных токенов'), u.get('output_tokens', 0)),
+                            (t('Of which reasoning', 'Из них на рассуждения'), u.get('reasoning_output_tokens', 0))])
+        if u.get('unsplit_tokens'):
+            metrics.append((t('Tokens without breakdown', 'Токенов без разбивки'), u['unsplit_tokens']))
+        if s['model_responses']:
+            metrics.extend((t('Responses: ', 'Ответов: ')+k, v) for k, v in s['model_responses'].items())
     estimate = s['api_equivalent']
     if estimate:
         metrics.append((t('API equivalent, Standard', 'Эквивалент по API, Standard'), usd(estimate['standard_usd'])))
@@ -1690,11 +1751,17 @@ def report(s, cards, ru):
         images.append(f'<a href="{url}" download="{name}.png"><img src="{url}" alt="{card_title(name, ru)}" width="1080" height="1350"></a>')
     gallery = ''.join(images)
     notes = t('Local time. Dates show observed messages, not guaranteed coverage. Missing metrics are omitted. '
-              'Tokens cover recorded responses only. Operations include attempts and waits, not completed tasks. '
+              'Operations include attempts and waits, not completed tasks. '
               'Concurrency uses overlapping completed turns, not hours worked.',
               'Местное время. Даты — от первого до последнего найденного сообщения. История может быть неполной. '
-              'Недоступные метрики пропущены. Токены — только по ответам с данными о расходе. '
+              'Недоступные метрики пропущены. '
               'Операции включают попытки и ожидания. Параллельность — пересечение завершённых ходов, не часы работы.')
+    if 'Codex' in s['sources']:
+        notes += t(' When response details are missing, Codex thread totals count only if the observed dates '
+                   'fall within the report year. These totals have no input/output split or price.',
+                   ' Если нет данных по отдельным ответам Codex, в отчёт входит сумма по чату, только если '
+                   'все известные даты чата попадают в отчётный год. Для таких токенов нет разбивки на вход '
+                   'и выход, их стоимость не оценивается.')
     if s['phrases']:
         notes += t(' Short replies count only as whole messages: “Yes!” counts as “yes”, but “yes, go on” does not.',
                    ' Короткие реплики считаются целиком: «Да!» засчитывается как «да», а «да, продолжай» — нет.')

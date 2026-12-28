@@ -759,3 +759,141 @@ class WrappedTest(unittest.TestCase):
                 self.assertEqual(data[:8], b'\x89PNG\r\n\x1a\n')
                 self.assertEqual(struct.unpack('>II', data[16:24]), (1080, 1350))
                 self.assertEqual(len(zlib.decompress(data[41:-16])), 1350*(1+3*1080))
+
+    def codex_token_history(self, threads, messages):
+        with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db:
+            db.execute('''CREATE TABLE threads(id, source, thread_source, tokens_used,
+                          created_at_ms, updated_at_ms, created_at, updated_at)''')
+            db.executemany("INSERT INTO threads VALUES(?, 'cli', ?, ?, ?, ?, ?, ?)", threads)
+            db.commit()
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as db:
+            db.execute('CREATE TABLE thread_items(thread_id, item_id, item_type, created_at_ms)')
+            db.executemany("INSERT INTO thread_items VALUES(?, ?, 'userMessage', ?)",
+                           [(tid, str(i), ms) for i, (tid, ms) in enumerate(messages)])
+            db.commit()
+
+    def token_rollout(self, tid, rid, when='2026-03-01T10:00:00', **meta):
+        with self.rollout(tid, [], **meta).open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'type': 'token_usage_record', 'timestamp': when,
+                                     'payload': {'response_id': rid, 'model': 'gpt-5.4',
+                                                 'usage': {'input_tokens': 100}}}) + '\n')
+
+    def test_duplicate_response_does_not_enable_sqlite_fallback(self):
+        now = int(datetime(2026, 3, 1).timestamp()) * 1000
+        self.codex_token_history([(tid, 'user', 100, now, now, None, None) for tid in ('a', 'b', 'c')],
+                                 [('a', now), ('b', now), ('c', now)])
+        self.token_rollout('a', 'same-response')
+        self.token_rollout('b', 'same-response')
+        self.token_rollout('c', None)  # malformed record, still needs fallback
+        a, _ = wrapped.collect(self.home, 2026)
+        self.assertEqual(a.total_tokens(), 200)
+        self.assertEqual(a.usage['unsplit_tokens'], 100)
+        self.assertEqual(a.estimate()['priced_tokens'], 100)
+
+    def test_sqlite_thread_source_and_rollout_exclusions(self):
+        now = int(datetime(2026, 3, 1).timestamp()) * 1000
+        roles = {'a': 'user', 'b': 'subagent', 'c': 'guardian_review', 'd': 'memory_consolidation',
+                 'e': 'internal', 'f': None}
+        self.codex_token_history([(tid, kind, 50, now, now, None, None) for tid, kind in roles.items()],
+                                 [(tid, now) for tid in ('a', 'b', 'c', 'd', 'e')])
+        self.token_rollout('c', 'guardian')
+        self.token_rollout('f', 'memory', thread_source='memory_consolidation')
+        a, _ = wrapped.collect(self.home, 2026)
+        self.assertEqual(a.total_tokens(), 100)
+        self.assertEqual(a.sessions, {'a': 1})
+        self.assertEqual(a.subs, {'b'})
+
+    def test_sqlite_service_filter_survives_rollout_only_messages(self):
+        now = int(datetime(2026, 3, 1).timestamp()) * 1000
+        self.codex_token_history([('guard', 'guardian_review', 100, now, now, None, None)], [])
+        self.token_rollout('guard', 'ignored')
+        self.rollout('chat', [('2026-03-01T10:00:00', {'type': 'user_message'})])
+        a, source = wrapped.collect(self.home, 2026)
+        self.assertEqual(source, 'jsonl')
+        self.assertEqual(a.sessions, {'chat': 1})
+        self.assertEqual(a.total_tokens(), 0)
+
+    def test_sqlite_lifetime_totals_must_fit_one_local_year(self):
+        start, end = [int(datetime(y, 1, 1).timestamp()) * 1000 for y in (2026, 2027)]
+        self.codex_token_history([
+            ('exact', None, 10, start, end-1, None, None),
+            ('after', None, 20, start, end, None, None),
+            ('before', None, 40, start-1, start, None, None),
+            ('seconds', None, 80, None, None, start//1000, end//1000),
+            ('undated', None, 160, None, None, None, None),
+            ('split', None, 320, None, None, None, None),
+            ('legacy', None, 640, start, None, None, None),
+            ('rollout', None, 1280, start, None, None, None),
+        ], [('exact', start), ('after', start), ('before', start), ('undated', start),
+            ('split', start), ('split', end), ('legacy', start), ('legacy', end)])
+        self.token_rollout('after', 'dated')
+        self.token_rollout('rollout', 'other-year', '2027-01-02T10:00:00')
+        a, _ = wrapped.collect(self.home, 2026)
+        self.assertEqual(a.usage['unsplit_tokens'], 170)
+        self.assertEqual(a.total_tokens(), 270)
+        self.assertEqual(wrapped.collect(self.home, 2027)[0].total_tokens(), 100)
+
+    def test_codex_sqlite_tokens_fallback_and_dedup(self):
+        start_2026 = int(datetime(2026, 4, 1, 10).timestamp())
+        start_2025 = int(datetime(2025, 12, 1, 10).timestamp())
+        with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db:
+            db.execute('CREATE TABLE threads(id TEXT, source TEXT, cwd TEXT, tokens_used INTEGER, created_at INTEGER)')
+            db.executemany('INSERT INTO threads VALUES(?, ?, ?, ?, ?)', [
+                ('a', 'cli', '/tmp/p', 5000, start_2026),
+                ('b', 'vscode', '/tmp/p', 3000, start_2026),
+                ('sub', '{"subagent":"review"}', '/tmp/p', 7000, start_2026),
+                ('guard', '{"subagent":{"other":"guardian"}}', '/tmp/p', 99999, start_2026),
+                ('old', 'cli', '/tmp/p', 88888, start_2025),
+            ])
+            db.commit()
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as db:
+            db.execute('CREATE TABLE thread_items(thread_id, item_id, item_type, created_at_ms)')
+            db.executemany('INSERT INTO thread_items VALUES(?,?,?,?)', [
+                ('a', 'm1', 'userMessage', start_2026 * 1000),
+                ('b', 'm2', 'userMessage', start_2026 * 1000),
+            ])
+            db.commit()
+        # Rollout provides detailed token records for thread 'a'; 'b' and 'sub' must fall back to SQLite.
+        path = self.rollout('a', [('2026-04-01T10:00:00', {'type': 'user_message'})])
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'type': 'token_usage_record', 'timestamp': '2026-04-01T10:01:00',
+                                     'payload': {'response_id': 'r1', 'model': 'gpt-5.4',
+                                                 'usage': {'input_tokens': 1000, 'cached_input_tokens': 500,
+                                                           'output_tokens': 200}}}))
+        activity, source = wrapped.collect_all(self.home, 2026, user_home=self.root)
+        self.assertEqual(source, 'all')
+        s = activity.summary()
+        # 'a' uses rollout (1000 + 200), 'b' (3000) + 'sub' (7000) use SQLite fallback; guard and old excluded.
+        self.assertEqual(s['tokens']['input_tokens'], 1000)
+        self.assertEqual(s['tokens']['output_tokens'], 200)
+        self.assertEqual(s['tokens']['unsplit_tokens'], 10000)
+        self.assertEqual(s['sources']['Codex']['tokens'], 11200)
+        self.assertEqual(s['api_equivalent']['priced_tokens'], 1200)
+        self.assertEqual(s['api_equivalent']['unpriced_tokens'], 10000)
+        s['source'], s['title'] = 'all', 'TEST'
+        for ru in (False, True):
+            wrapped.token_card(s, ru)
+            page = wrapped.report(s, {}, ru)
+            self.assertIn('10 000', page)
+
+    def test_codex_sqlite_only_tokens_without_rollouts(self):
+        start_2026 = int(datetime(2026, 5, 1, 10).timestamp())
+        with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db:
+            db.execute('CREATE TABLE threads(id TEXT, source TEXT, tokens_used INTEGER, created_at INTEGER)')
+            db.execute('INSERT INTO threads VALUES(?, ?, ?, ?)', ('only', 'vscode', 42000, start_2026))
+            db.commit()
+        with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as db:
+            db.execute('CREATE TABLE thread_items(thread_id, item_id, item_type, created_at_ms)')
+            db.execute('INSERT INTO thread_items VALUES(?,?,?,?)', ('only', 'm1', 'userMessage', start_2026 * 1000))
+            db.commit()
+        activity, _ = wrapped.collect_all(self.home, 2026, user_home=self.root)
+        s = activity.summary()
+        self.assertEqual(s['tokens'], {'unsplit_tokens': 42000})
+        self.assertIsNone(s['model_responses'])
+        self.assertIsNone(s['api_equivalent'])
+        self.assertEqual(s['sources']['Codex']['tokens'], 42000)
+        s['source'], s['title'] = 'all', 'TEST'
+        for ru in (False, True):
+            wrapped.token_card(s, ru)
+            page = wrapped.report(s, {}, ru)
+            self.assertIn('42 000', page)
