@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -8,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 import zlib
 from contextlib import closing
 from datetime import datetime
@@ -28,6 +31,7 @@ class PromptTest(unittest.TestCase):
             self.assertIn(url, prompt.splitlines())
             self.assertNotIn('SHA-256', prompt)
             self.assertIn(f'wrapped_{lang}.py', prompt)
+            self.assertIn(f'wrapped_{lang}.py post ', prompt)
             self.assertNotIn('--', prompt)
 
 
@@ -1133,7 +1137,7 @@ class WrappedTest(unittest.TestCase):
             self.assertEqual(stats['cards'][-1], 'credits.png')
             self.assertEqual({p.name for p in out.glob('*.png')}, set(stats['cards']))
             page = (out / 'index.html').read_text(encoding='utf-8')
-            self.assertEqual(page.count('download="'), 11)
+            self.assertEqual(page.count('download="'), 12)
             for filename in stats['cards']:
                 title = wrapped.card_title(Path(filename).stem, lang == 'ru')
                 self.assertIn(f'alt="{title}"', page)
@@ -1143,12 +1147,58 @@ class WrappedTest(unittest.TestCase):
             self.assertIn('href="https://github.com/Lancetnik/vibe-wrapped#', page)
             self.assertIn('<title>Vibe Wrapped 2026</title>', page)
             self.assertIn(f'lang="{lang}"', page)
-            self.assertNotIn('<script', page)
+            self.assertEqual(page.count('<script'), 1)
+            script, = re.findall(r'<script>(.*?)</script>', page, re.S)
+            digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+            self.assertIn(f"script-src 'sha256-{digest}'", page)
+            self.assertIn("default-src 'none'", page)
+            self.assertIn('Поделиться постом' if lang == 'ru' else 'Share post', page)
+            self.check_album(page, out, stats['cards'][:-1], wrapped.roast(stats, lang == 'ru'))
             for png in out.glob('*.png'):
                 data = png.read_bytes()
                 self.assertEqual(data[:8], b'\x89PNG\r\n\x1a\n')
                 self.assertEqual(struct.unpack('>II', data[16:24]), (1080, 1350))
                 self.assertEqual(len(zlib.decompress(data[41:-16])), 1350*(1+3*1080))
+
+    def check_album(self, page, out, cards, text):
+        blob, = re.findall(r'href="data:application/zip;base64,([^"]+)"', page)
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(blob))) as archive:
+            ordered = [f'{i:02}-{name}' for i, name in enumerate(cards, 1)]
+            self.assertEqual(archive.namelist(), ordered + ['post.txt'])
+            self.assertEqual(re.findall(r'data-post="([^"]+)"', page), ordered)
+            for name, numbered in zip(cards, ordered):
+                self.assertEqual(archive.read(numbered), (out / name).read_bytes())
+            self.assertEqual(archive.read('post.txt').decode(), f'{text}\n\nhttps://{wrapped.REPO}')
+
+    def test_share_post_card_limit(self):
+        full = wrapped.post_cards(wrapped.CARD_TITLES)
+        self.assertEqual(len(full), 10)
+        self.assertNotIn('context', full)
+        self.assertNotIn('credits', full)
+        self.assertEqual(full['tokens'], '10-tokens.png')
+        self.assertEqual(wrapped.post_cards(['wrapped', 'record', 'credits']),
+                         {'wrapped': '01-wrapped.png', 'record': '02-record.png'})
+
+    def test_personal_roast_updates_only_the_offline_post(self):
+        a = wrapped.Activity(2026)
+        a.add(datetime(2026, 2, 1), 'chat')
+        with patch.object(wrapped.tempfile, 'mkdtemp', return_value=str(self.root)):
+            wrapped.render(a, 'all', True)
+        page = self.root / 'index.html'
+        original = page.read_text(encoding='utf-8')
+        summary = (self.root / 'summary.json').read_bytes()
+        command = [sys.executable, '-I', '-S', wrapped.__file__, 'post', str(self.root)]
+        for text in ('Привет!\n\n</article><script>alert(1)</script><!--/post--> & 🦉', 'Другой текст.'):
+            subprocess.run(command, input=text.encode(), check=True)
+            updated = page.read_text(encoding='utf-8')
+            self.assertEqual(updated.count('<script'), 1)
+            self.assertIn(wrapped.escape(text), updated)
+            self.assertEqual(updated.split('<!--/post-->')[1], original.split('<!--/post-->')[1])
+            self.check_album(updated, self.root, json.loads(summary)['cards'][:-1], text)
+            self.assertEqual((self.root / 'summary.json').read_bytes(), summary)
+        result = subprocess.run(command, input=b'  ', capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(page.read_text(encoding='utf-8'), updated)
 
     def codex_token_history(self, threads, messages):
         with closing(sqlite3.connect(self.home / 'state_5.sqlite')) as db:

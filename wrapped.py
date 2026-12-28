@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import io
 import json
 import math
 import os
@@ -15,6 +16,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import zipfile
 import zlib
 from collections import Counter
 from contextlib import closing, suppress
@@ -1891,6 +1893,101 @@ def roast(s, ru):
             f'Peak hour: {hour:02}:00. Your agent has a recurring calendar event called “Brace yourself”.')
 
 
+POST_SCRIPT = r"""(() => {
+  const get = id => document.getElementById(id);
+  const ru = document.documentElement.lang === 'ru';
+  const caption = get('caption');
+  const share = get('share');
+  const status = get('post-status');
+  const links = Array.from(document.querySelectorAll('nav a[data-post]'));
+  const text = caption.textContent;
+  for (const link of links) {
+    const img = link.querySelector('img').cloneNode();
+    img.title = img.alt;
+    get('post-strip').append(img);
+  }
+  const copy = get('copy');
+  copy.hidden = false;
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      status.textContent = ru ? 'Текст со ссылкой скопирован.' : 'Caption and link copied.';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(caption);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      status.textContent = ru ? 'Скопируйте выделенный текст.' : 'Copy the selected caption.';
+    }
+  };
+  if (!navigator.share || !navigator.canShare || !links.length) return;
+  const files = links.map(link => {
+    const bytes = atob(link.getAttribute('href').split(',')[1]);
+    return new File([Uint8Array.from(bytes, c => c.charCodeAt(0))], link.dataset.post, {type: 'image/png'});
+  });
+  const post = {files, text};
+  // A text-only implementation may ignore the files field when text is also present.
+  if (!navigator.canShare({files}) || !navigator.canShare(post)) return;
+  share.hidden = false;
+  get('post-zip').classList.remove('primary');
+  status.textContent = ru ? 'Проверьте подпись в приложении перед отправкой.' :
+                            'Check that the app kept the caption before sending.';
+  share.onclick = async () => {
+    share.disabled = true;
+    try {
+      await navigator.share(post);
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        status.textContent = ru ? 'Не удалось передать пост. Скачайте ZIP с карточками и текстом.' :
+                                  'Could not share the post. Download the ZIP with cards and caption.';
+      }
+    } finally {
+      share.disabled = false;
+    }
+  };
+})();"""
+
+
+def post_cards(cards):
+    names = [name for name in cards if name != 'credits']
+    if len(names) > 10 and 'context' in names:
+        names.remove('context')  # Keep the token card when all eleven stats are available.
+    return {name: f'{i:02}-{name}.png' for i, name in enumerate(names[:10], 1)}
+
+
+def fill_post(page, body):
+    """Use only the selected, embedded PNGs. Updating a roast never reads session logs."""
+    before, start, rest = page.partition('<!--post-->')
+    _, end, after = rest.partition('<!--/post-->')
+    images = re.findall(r'data-post="(\d{2}-[a-z]+\.png)" href="data:image/png;base64,([A-Za-z0-9+/=]+)"', after)
+    if not start or not end or len(images) > 10 or not body.strip():
+        raise ValueError('Expected a Vibe Wrapped report and a non-empty roast.')
+    ru = '<html lang="ru">' in before
+    body = body.replace('\r\n', '\n').replace('\r', '\n').strip()
+    link = f'https://{REPO}'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as archive:
+        for name, encoded in images:
+            archive.writestr(name, base64.b64decode(encoded, validate=True))
+        archive.writestr('post.txt', f'{body}\n\n{link}')
+    data = base64.b64encode(buf.getvalue()).decode('ascii')
+    title = 'Готовый пост' if ru else 'Ready to share'
+    share = 'Поделиться постом' if ru else 'Share post'
+    copy = 'Скопировать текст' if ru else 'Copy caption'
+    download = 'Скачать пост' if ru else 'Download post'
+    hint = ('В архиве — карточки по порядку и подпись в post.txt.' if ru else
+            'The ZIP includes numbered cards and the caption in post.txt.')
+    widget = f'''<aside aria-labelledby="post-title">
+<div id="post-title">{title} · {len(images)} PNG</div>
+<div id="post-strip"></div>
+<article id="caption">{escape(body)}\n\n<a href="{link}">{link}</a></article>
+<div class="actions"><button id="share" class="primary" hidden>{share}</button>
+<a id="post-zip" class="primary" download="vibe-wrapped.zip" href="data:application/zip;base64,{data}">{download} · ZIP</a>
+<button id="copy" hidden>{copy}</button></div>
+<small id="post-status" role="status">{hint}</small></aside>'''
+    return before + start + widget + end + after
+
+
 def report(s, cards, ru):
     def t(en, rus):
         return rus if ru else en
@@ -1971,9 +2068,11 @@ def report(s, cards, ru):
     months = ''.join(f'<div><small>{fmt(v)}</small><i style="height:{round(115*v/max(s["months"]))}px"></i>'
                      f'<small>{i:02}</small></div>' for i, v in enumerate(s['months'], 1))
     images = []
+    selected = post_cards(cards)
     for name, data in cards.items():
         url = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
-        images.append(f'<a href="{url}" download="{name}.png"><img src="{url}" alt="{card_title(name, ru)}" width="1080" height="1350"></a>')
+        attr = f' data-post="{selected[name]}"' if name in selected else ''
+        images.append(f'<a{attr} href="{url}" download="{name}.png"><img src="{url}" alt="{card_title(name, ru)}" width="1080" height="1350"></a>')
     gallery = ''.join(images)
     notes = t('Local time. Dates show observed messages, not guaranteed coverage. Missing metrics are omitted. '
               'Operations include attempts and waits, not completed tasks. '
@@ -1999,13 +2098,21 @@ def report(s, cards, ru):
         notes += f' <a href="https://platform.claude.com/docs/en/about-claude/pricing">Anthropic · {CLAUDE_RATE_DATE}</a>'
         notes += f' <a href="https://models.dev/">models.dev · {MODELS_DEV_DATE}</a>'
     lang = 'ru' if ru else 'en'
-    return f'''<!doctype html><html lang="{lang}"><meta charset="utf-8">
+    digest = base64.b64encode(hashlib.sha256(POST_SCRIPT.encode()).digest()).decode('ascii')
+    page = f'''<!doctype html><html lang="{lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'">
 <title>Vibe Wrapped {s['year']}</title><style>
 *{{box-sizing:border-box}}body{{margin:0 auto;padding:5vw;max-width:1220px;background:#14112d;color:#fff4d8;font:16px/1.5 system-ui}}
 header,small,footer{{color:#b9a5ff}}header{{font:bold 17px monospace}}h1{{font:900 clamp(34px,7vw,85px)/1 system-ui;margin:.6em 0;color:#c0ff58}}
-h2{{margin:2em 0 .65em}}article{{font-size:clamp(18px,2.4vw,27px);border-left:5px solid #ff81b7;padding-left:1em;margin:1.6em 0}}
+h2{{margin:2em 0 .65em}}article{{font-size:clamp(16px,1.8vw,21px);white-space:pre-wrap;overflow-wrap:anywhere;border-left:4px solid #ff81b7;padding-left:1em;margin:1em 0}}
+aside{{background:#211c40;border:1px solid #453972;border-radius:18px;padding:clamp(16px,3vw,32px);margin:24px 0}}
+#post-title{{font:bold 16px monospace;color:#c0ff58;text-transform:uppercase;letter-spacing:.06em}}
+#post-strip{{display:flex;gap:6px;flex-wrap:wrap;margin-top:16px}}#post-strip img{{width:calc(10% - 6px);max-width:90px;border-radius:6px}}
+@media(max-width:640px){{#post-strip img{{width:calc(20% - 5px)}}}}
+.actions{{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}}
+.actions>*{{font:600 16px system-ui;padding:.75em 1em;color:#fff4d8;background:#393063;border:0;border-radius:10px;cursor:pointer;text-decoration:none}}
+.actions>.primary{{color:#14112d;background:#c0ff58}}.actions>*:hover{{filter:brightness(1.15)}}.actions>*:focus-visible{{outline:3px solid #ff81b7}}
 section,nav{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,40%),1fr));gap:10px}}
 section div{{background:#282249;padding:16px;border-radius:12px;color:#cfc2ff;font-size:14px;overflow-wrap:anywhere}}
 strong{{display:block;font:700 clamp(17px,2vw,24px)/1.6 monospace;color:#fff4d8}}
@@ -2017,12 +2124,14 @@ nav{{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:20px
 table{{width:100%;margin-bottom:.5em;white-space:nowrap;border-collapse:collapse}}td,th{{text-align:left;padding:.6em;border-bottom:1px solid #453972}}th{{color:#c0ff58}}
 a{{color:#c0ff58}}footer{{margin-top:42px;font-size:14px}}</style>
 <header>{s['year']} {' / DEMO' if s['source']=='demo' else ''}</header><h1>{s['title']}</h1>
-{s['first']} — {s['last']}<article>{escape(roast(s, ru))}</article>{breakdown}<br><br><section>{tiles}</section>
+{s['first']} — {s['last']}<!--post--><!--/post-->{breakdown}<br><br><section>{tiles}</section>
 <h2>{t('Messages by local hour', 'Сообщения по часам')}</h2><div class="scroll"><div class="heat">{heat}</div></div>
 <h2>{t('Messages by month', 'Сообщения по месяцам')}</h2><div class="scroll"><div class="months">{months}</div></div>
 <h2>{t('Choose a card to save', 'Нажми на карточку, чтобы сохранить PNG')}</h2><nav>{gallery}</nav>
 <footer>{notes}<p>{s['source']} · {t('Skipped records or files', 'Пропущено записей или файлов')}: {s['skipped_records_or_files']}</p>
-<a href="https://{REPO}#{'ru' if ru else 'english'}">{REPO}</a> · <a href="https://{CHANNEL}">{CHANNEL}</a></footer></html>'''
+<a href="https://{REPO}#{'ru' if ru else 'english'}">{REPO}</a> · <a href="https://{CHANNEL}">{CHANNEL}</a></footer>
+<script>{POST_SCRIPT}</script></html>'''
+    return fill_post(page, roast(s, ru))
 
 
 def render(a, source, ru):
@@ -2043,8 +2152,16 @@ def render(a, source, ru):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == 'post':
+        path = Path(sys.argv[2]) / 'index.html'
+        try:
+            page = fill_post(path.read_text(encoding='utf-8'), sys.stdin.buffer.read().decode('utf-8-sig'))
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from exc
+        path.write_text(page, encoding='utf-8')
+        return
     if len(sys.argv) != 1:
-        raise SystemExit('Run this script without arguments.')
+        raise SystemExit('Run without arguments or use: post REPORT_FOLDER < roast.txt')
     home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex')
     activity, source = collect_all(home, 2026)
     print(render(activity, source, Path(__file__).stem.endswith('_ru')).name)
