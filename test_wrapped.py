@@ -372,6 +372,51 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(a.project_counts(), {'projects': 2, 'sessions_with_project': 2})
         self.assertNotIn('same-name', str(a.summary()))
 
+    def test_opencode_legacy_uses_message_tokens_once(self):
+        with closing(sqlite3.connect(self.root / 'opencode.db')) as db:
+            db.executescript('''CREATE TABLE session(id,parent_id);
+                CREATE TABLE message(session_id,time_created,id,data);
+                CREATE TABLE part(message_id,data);
+                INSERT INTO session VALUES ('a',NULL);
+                INSERT INTO message VALUES ('a',1767427200000,'u','{"role":"user"}'),
+                    ('a',1767427200000,'r','{"role":"assistant","modelID":"claude-haiku-4-5",
+                    "tokens":{"input":10,"output":4,"reasoning":3,"cache":{"read":80,"write":8}}}');
+                INSERT INTO part VALUES ('u','{"type":"text","text":"yes"}'),
+                    ('u','{"type":"text","text":"ignored","synthetic":true}'),
+                    ('r','{"type":"step-finish","tokens":{"input":10}}');''')
+        activity = wrapped.Activity(2026)
+        wrapped.opencode_history(self.root, activity)
+        self.assertEqual(activity.phrases['yes'], 1)
+        self.assertEqual(activity.usage, {'input_tokens': 98, 'cached_input_tokens': 80,
+                                          'output_tokens': 7, 'reasoning_output_tokens': 3})
+        self.assertAlmostEqual(activity.costs['claude-haiku-4-5'], (10 + 80*.1 + 8*1.25 + 7*5) / 1e6)
+
+    def test_opencode_v2_counts_child_usage_and_compaction_but_only_root_prompts(self):
+        root = self.root / '.local/share/opencode'
+        root.mkdir(parents=True)
+        with closing(sqlite3.connect(root / 'opencode.db')) as db:
+            db.executescript('''CREATE TABLE session_v2(id,parent_id,directory);
+                CREATE TABLE session_message(session_id,time_created,id,type,data);
+                INSERT INTO session_v2 VALUES ('a',NULL,'/private/project'), ('b','a','/private/child');
+                INSERT INTO session_message VALUES
+                    ('a',1767427200000,'u','user','{"text":"yes"}'),
+                    ('b',1767427200000,'v','user','{"text":"no"}'),
+                    ('a',1767427200000,'r','assistant','{"model":{"id":"gpt-5"},"tokens":{"input":10,
+                        "cache":{"read":50,"write":5},"output":2,"reasoning":6}}'),
+                    ('b',1767427200000,'s','assistant','{"tokens":{"output":3}}'),
+                    ('a',1767427200000,'t','compaction','{"tokens":{"input":4}}'),
+                    ('a',1767427200000,'x','assistant','{"tokens":{"input":-1,"output":12}}'),
+                    ('a',1767427200000,'y','assistant','broken'),
+                    ('a',1700000000000,'z','assistant','{"tokens":{"input":999}}');''')
+        stats = wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
+        self.assertEqual(stats['sources']['OpenCode']['tokens'], 80)
+        self.assertEqual(stats['messages'], 1)
+        self.assertEqual(stats['phrases'], {'yes': 1})
+        self.assertEqual(stats['tokens'], {'input_tokens': 69, 'cached_input_tokens': 50,
+                                           'output_tokens': 11, 'reasoning_output_tokens': 6})
+        self.assertEqual(stats['model_responses'], {'gpt-5': 1, 'other': 2})
+        self.assertNotIn('/private', json.dumps(stats))
+
     def test_claude_tokens_include_subagents_and_count_a_response_once(self):
         def answer(rid, model, out, when='2026-04-05T10:00:00', **usage):
             return {'type': 'assistant', 'timestamp': when, 'message': {
