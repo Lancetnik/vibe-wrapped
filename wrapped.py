@@ -29,6 +29,7 @@ PHRASES = {'да', 'нет', 'ок', 'давай', 'продолжай', 'про
 # https://developers.openai.com/api/docs/pricing — Standard text, USD per million.
 # (uncached input, cached input, output); second tuple only above 272k input.
 RATE_DATE = '2026-12-27'
+CLAUDE_RATE_DATE = '2026-12-28'
 RATES = {
     'gpt-6.3-astra': ((8, .40, 40), (16, .80, 60)),
     'gpt-6.2-astra': ((8, .40, 40), (16, .80, 60)),
@@ -48,16 +49,42 @@ RATES = {
     'gpt-5.3-codex': ((1.75, .175, 14),),
     'gpt-5.2': ((1.75, .175, 14),),
     'gpt-5.1': ((1.25, .125, 10),),
+    # https://platform.claude.com/docs/en/about-claude/pricing — second tuple only above 100k input.
+    'claude-fable-5-2': ((8, .20, 40),),
+    'claude-mythos-5-2': ((8, .20, 40),),
+    'claude-fable-5-1': ((10, .25, 50),),
+    'claude-mythos-5-1': ((10, .25, 50),),
+    'claude-fable-5': ((10, 1, 50),),
+    'claude-mythos-5': ((10, 1, 50),),
+    'claude-opus-5-6': ((4, .20, 20),),
+    'claude-opus-5-5': ((4, .20, 20),),
+    'claude-opus-5': ((5, .50, 25),),
+    'claude-opus-4-8': ((5, .50, 25),),
+    'claude-opus-4-7': ((5, .50, 25),),
+    'claude-opus-4-6': ((5, .50, 25),),
+    'claude-opus-4-5': ((5, .50, 25),),
+    'claude-opus-4-1': ((15, 1.50, 75),),
+    'claude-opus-4': ((15, 1.50, 75),),
+    'claude-sonnet-5-6': ((2, .10, 10),),
+    'claude-sonnet-5-5': ((2, .10, 10),),
+    'claude-sonnet-5': ((2, .20, 10),),
+    'claude-sonnet-4-6': ((3, .30, 15),),
+    'claude-sonnet-4-5': ((3, .30, 15),),
+    'claude-sonnet-4': ((3, .30, 15),),
+    'claude-haiku-5-5': ((.10, .01, .50), (.50, .05, 2.50)),
+    'claude-haiku-4-5': ((1, .10, 5),),
 }
 MODELS = set(RATES) | {'gpt-5', 'gpt-5-codex', 'gpt-5.1-codex', 'gpt-5.1-codex-max', 'gpt-5.2-codex', 'gpt-6'}
 
 
-def api_cost(model, inputs, cached, outputs):
+def api_cost(model, inputs, cached, outputs, writes=(0, 0)):
+    """Inputs include Claude cache writes: 5-minute ones cost 1.25x the input rate, 1-hour ones 2x."""
     rates = RATES.get(model)
     if not rates:
         return None
-    fresh, hit, generated = rates[-1] if inputs > 272_000 else rates[0]
-    return ((inputs - cached) * fresh + cached * hit + outputs * generated) / 1_000_000
+    fresh, hit, generated = rates[-1] if inputs > (100_000 if model.startswith('claude-') else 272_000) else rates[0]
+    short, long = writes
+    return ((inputs - cached + .25 * short + long) * fresh + cached * hit + outputs * generated) / 1_000_000
 
 
 # Match whole words, not substrings like «страхуй» or «класс».
@@ -131,6 +158,20 @@ def project_key(raw):
     return path
 
 
+def main_folder(path):
+    """Claude Code keeps worktrees in <repository>/.claude/worktrees/."""
+    return project_key(path.partition(os.sep.join(('', '.claude', 'worktrees', '')))[0]) or path
+
+
+def origin_key(raw):
+    """One key per remote, over SSH or HTTPS and without credentials. Never leaves memory, like paths."""
+    local = project_key(raw)
+    if local or not isinstance(raw, str):
+        return local
+    match = re.match(r'\w+://(?:[^@/]+@)?([^/:]+)(?::\d+)?/+(.+)', raw) or re.match(r'(?:[^@/]+@)?([^/:.][^/:]*):(?!//)/*(.+)', raw)
+    return re.sub(r'(?:\.git)?/*$', '', '/'.join(match.groups())).lower() if match else None
+
+
 class Activity:
     def __init__(self, year):
         self.year = year
@@ -142,6 +183,7 @@ class Activity:
         self.skipped = 0
         self.heat = Counter()
         self.project_by_session = {}
+        self.origins = {}
         self.subs = set()
         self.ops = Counter()
         self.compactions = Counter()
@@ -158,9 +200,22 @@ class Activity:
         self.sources = {}
         self.unavailable = []
 
+    def add_origin(self, cwd, url):
+        path, origin = project_key(cwd), origin_key(url)
+        if path and origin:
+            self.origins[main_folder(path)] = origin
+
+    def project_id(self, path, known):
+        """A folder hidden inside a known project, like .worktrees or .tmp, belongs to that project."""
+        parts = path.split(os.sep)
+        outer = (os.sep.join(parts[:i]) for i, part in enumerate(parts) if part.startswith('.'))
+        path = next((folder for folder in outer if folder in known), path)
+        return self.origins.get(path, path)
 
     def project_counts(self):
-        return {'projects': len(set(self.project_by_session.values())) or None,
+        folders = {main_folder(path) for path in self.project_by_session.values()}
+        known = folders | self.origins.keys()
+        return {'projects': len({self.project_id(path, known) for path in folders}) or None,
                 'sessions_with_project': len(self.project_by_session)}
 
     def merge(self, name, part):
@@ -229,7 +284,7 @@ class Activity:
                 'single_message_chats': sum(count == 1 for count in self.sessions.values()),
                 'messages_06_to_noon': sum(self.hours[h] for h in range(6, 12))}
 
-    def token_record(self, payload, model):
+    def token_record(self, payload, model, writes=(0, 0)):
         rid = payload.get('response_id')
         usage = payload.get('usage')
         if not isinstance(rid, str) or not rid or rid in self.responses or not isinstance(usage, dict):
@@ -245,11 +300,11 @@ class Activity:
         self.usage.update(counts)
         model = model if isinstance(model, str) and model in MODELS else 'other'
         self.models[model] += 1
-        self.price(model, counts)
+        self.price(model, counts, writes=writes)
 
-    def price(self, model, counts, times=1):
+    def price(self, model, counts, times=1, writes=(0, 0)):
         inputs, outputs = counts['input_tokens'], counts['output_tokens']
-        amount = api_cost(model, inputs, counts['cached_input_tokens'], outputs)
+        amount = api_cost(model, inputs, counts['cached_input_tokens'], outputs, writes)
         if amount is not None:
             self.priced_tokens += (inputs + outputs) * times
             self.costs[model] += amount * times
@@ -258,6 +313,7 @@ class Activity:
         if not self.priced_tokens:
             return None
         return {'standard_usd': round(sum(self.costs.values()), 8), 'rate_date': RATE_DATE,
+                'claude_rate_date': CLAUDE_RATE_DATE,
                 'priced_tokens': self.priced_tokens,
                 'unpriced_tokens': self.usage['input_tokens'] + self.usage['output_tokens'] - self.priced_tokens,
                 'usd_by_model': {k: round(v, 8) for k, v in self.costs.items()}}
@@ -336,11 +392,11 @@ def sqlite_activity(home, year):
     with closing(sqlite3.connect(state.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         fields = {r[1] for r in db.execute('PRAGMA table_info(threads)')}
-        if 'cwd' in fields:
-            rows = db.execute('SELECT id, source, cwd FROM threads')
-        else:
-            rows = db.execute('SELECT id, source, NULL FROM threads')
-        threads = {tid: (role(source), cwd) for tid, source, cwd in rows}
+        cwd, origin = (name if name in fields else 'NULL' for name in ('cwd', 'git_origin_url'))
+        threads = {}
+        for tid, source, folder, url in db.execute(f'SELECT id, source, {cwd}, {origin} FROM threads'):
+            threads[tid] = role(source), folder
+            activity.add_origin(folder, url)
     start, end = [int(datetime(y, 1, 1).timestamp()) * 1000 for y in (year, year + 1)]
     with closing(sqlite3.connect(history.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
@@ -454,6 +510,8 @@ def read_rollout(path, activity):
                 if not isinstance(thread, str) or thread in activity.rollouts:
                     return
                 activity.rollouts.add(thread)
+                git = data.get('git')
+                activity.add_origin(cwd, git.get('repository_url') if isinstance(git, dict) else None)
                 if data.get('forked_from_id') or kind == 'subagent':
                     cutoff = data.get('forked_from_ordinal_exclusive') or data.get('subagent_history_start_ordinal') or 0
                     if data.get('timestamp'):
@@ -744,9 +802,47 @@ def bb_history(root, activity, native):
             pi_file(path, activity, usage_only=True)
 
 
+def claude_usage(row, activity, responses):
+    """One response spans several lines, repeated in forks. Keep the line with the most output."""
+    msg = row.get('message')
+    if not isinstance(msg, dict) or not isinstance(msg.get('usage'), dict) or msg.get('model') == '<synthetic>':
+        return
+    rid, usage = msg.get('id'), msg['usage']
+    split, details = (v if isinstance(v, dict) else {}
+                      for v in (usage.get('cache_creation'), usage.get('output_tokens_details')))
+    fresh, hit, write, output = (usage.get(k) or 0 for k in ('input_tokens', 'cache_read_input_tokens',
+                                                             'cache_creation_input_tokens', 'output_tokens'))
+    long, thinking = split.get('ephemeral_1h_input_tokens') or 0, details.get('thinking_tokens') or 0
+    if not isinstance(rid, str) or not all(type(v) is int and v >= 0 for v in (fresh, hit, write, output, long, thinking)):
+        return
+    if rid in responses and responses[rid][0]['output_tokens'] >= output:
+        return
+    long, thinking = min(long, write), min(thinking, output)
+    try:
+        if stamp(row.get('timestamp')).year != activity.year:
+            return
+    except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+        activity.skipped += 1
+        return
+    responses[rid] = ({'input_tokens': fresh + hit + write, 'cached_input_tokens': hit, 'output_tokens': output,
+                       'reasoning_output_tokens': thinking},
+                      re.sub(r'-\d{8}$', '', str(msg.get('model'))), (write - long, long))
+
+
 def claude_history(root, activity):
+    responses = {}
+    # Subagent transcripts contain no input from the user, only usage of their own.
+    for path in files(root, '*/*/subagents/**/*.jsonl'):
+        try:
+            for row in records(path, activity):
+                if row.get('type') == 'assistant':
+                    claude_usage(row, activity, responses)
+        except OSError:
+            activity.skipped += 1
     for path in files(root, '*/*.jsonl'):
         for row in records(path, activity):
+            if row.get('type') == 'assistant':
+                claude_usage(row, activity, responses)
             if row.get('type') != 'user' or row.get('isMeta') or row.get('isSidechain'):
                 continue
             msg = row.get('message') or {}
@@ -756,6 +852,8 @@ def claude_history(root, activity):
             if content and not row.get('toolUseResult'):
                 add_input(activity, row.get('timestamp'), row.get('sessionId') or path.stem, row.get('uuid'),
                           content, row.get('cwd'))
+    for rid, (usage, model, writes) in responses.items():
+        activity.token_record({'response_id': rid, 'usage': usage}, model, writes)
 
 
 def gemini_history(root, activity):
@@ -809,6 +907,7 @@ def collect_all(home, year, *, user_home=None):
     desktop = desktop_data(base)
     codex, _ = collect(home, year)
     result = Activity(year)
+    result.origins = codex.origins
     native = set(codex.sessions)
     stores = [
         ('Codex', home, None),
@@ -829,6 +928,7 @@ def collect_all(home, year, *, user_home=None):
             continue
         else:
             part = Activity(year)
+            part.origins = codex.origins
             # Some providers persist the same response in more than one store.
             if reader in (pi_history, bb_history):
                 part.responses = result.responses.copy()
@@ -870,7 +970,7 @@ def demo(year):
     activity.ops.update({'main': 142512, 'subagent': 71248})
     activity.subs.update(range(1142))
     activity.peak = 6
-    activity.project_by_session = {tid: i % 19 for i, tid in enumerate(activity.sessions)}
+    activity.project_by_session = {tid: str(i % 19) for i, tid in enumerate(activity.sessions)}
     activity.compactions.update({i: i % 9 + 1 for i in range(86)})
     for model, repeats in [('gpt-5.4', 15_000), ('gpt-5.3-codex', 5000)]:
         counts = {'input_tokens': 162500, 'cached_input_tokens': 151125,
@@ -1386,8 +1486,8 @@ def report(s, cards, ru):
                                                  'Прочерк — нет данных. Параллельность, операции, сжатия и субагенты — только Codex.') + '</small>'
     if s['projects']:
         known, total = fmt(s['sessions_with_project']), fmt(s['sessions'])
-        breakdown += '<p>' + t(f'Project identified for {known} of {total} sessions. Matching working folders count once across agents.',
-                               f'Проект определён для {known} из {total} сессий. Одинаковые рабочие папки у разных агентов считаются один раз.') + '</p>'
+        breakdown += '<p>' + t(f'Project identified for {known} of {total} sessions. Matching folders and recognized worktrees or clones count once across agents.',
+                               f'Проект определён для {known} из {total} сессий. Одинаковые папки, распознанные worktree и копии репозитория считаются один раз.') + '</p>'
     if s['unavailable']:
         breakdown += '<p>' + t('Could not read: ', 'Не удалось прочитать: ') + ', '.join(s['unavailable']) + '</p>'
     months = ''.join(f'<div><small>{fmt(v)}</small><i style="height:{round(115*v/max(s["months"]))}px"></i>'
@@ -1410,6 +1510,7 @@ def report(s, cards, ru):
         notes += t(' API equivalent: estimated Standard text rates, not a bill. Unpriced models excluded.',
                    ' Эквивалент по API — оценка токенов по тарифу Standard, не счёт. Модели без цены исключены.')
         notes += f' <a href="https://developers.openai.com/api/docs/pricing">OpenAI · {RATE_DATE}</a>'
+        notes += f' <a href="https://platform.claude.com/docs/en/about-claude/pricing">Anthropic · {CLAUDE_RATE_DATE}</a>'
     lang = 'ru' if ru else 'en'
     return f'''<!doctype html><html lang="{lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
