@@ -18,14 +18,13 @@ import wrapped
 
 
 class PromptTest(unittest.TestCase):
-    def test_published_prompts_link_same_generator(self):
+    def test_published_prompts_link_main_generator(self):
         readme = Path(wrapped.__file__).with_name('README.md').read_text(encoding='utf-8')
         prompts = re.findall(r'```text\n(.*?)```', readme, re.DOTALL)
         self.assertEqual(len(prompts), 2)
-        url = r'https://raw\.githubusercontent\.com/Lancetnik/vibe-wrapped/[a-f0-9]{40}/wrapped\.py'
-        self.assertRegex(prompts[0], url)
-        self.assertEqual(re.findall(url, prompts[0]), re.findall(url, prompts[1]))
+        url = 'https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/main/wrapped.py'
         for lang, prompt in [('en', prompts[0]), ('ru', prompts[1])]:
+            self.assertIn(url, prompt.splitlines())
             self.assertNotIn('SHA-256', prompt)
             self.assertIn(f'wrapped_{lang}.py', prompt)
             self.assertNotIn('--', prompt)
