@@ -36,6 +36,10 @@ class WrappedTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        # Keep collect_all fixtures isolated from installed desktop clients.
+        env = patch.dict(os.environ, APPDATA=str(self.root), XDG_CONFIG_HOME=str(self.root))
+        env.start()
+        self.addCleanup(env.stop)
         self.home = self.root / 'fake codex'
         self.home.mkdir()
 
@@ -500,6 +504,42 @@ class WrappedTest(unittest.TestCase):
         a.add(when.replace(year=2025), 'old', cwd=str(self.root / 'old'))
         self.assertEqual(a.project_counts(), {'projects': 2, 'sessions_with_project': 2})
         self.assertNotIn('same-name', str(a.summary()))
+
+    def test_zcode_counts_promoted_root_inputs_and_completed_requests(self):
+        root = self.root / '.zcode/cli/db'
+        root.mkdir(parents=True)
+        with closing(sqlite3.connect(root / 'db.sqlite')) as db:
+            db.executescript('''CREATE TABLE session(id,parent_id,directory,time_deleted);
+                CREATE TABLE session_input(session_id,time_created,id,kind,status,payload);
+                INSERT INTO session VALUES ('a',NULL,'/private/project',NULL), ('b','a',NULL,NULL),
+                    ('c',NULL,NULL,1);
+                INSERT INTO session_input VALUES
+                    ('a',1767427200000,'u','sendText','promoted','{"text":"yes"}'),
+                    ('a',1767427200000,'g','sendGoalCommand','promoted','{"text":"go"}'),
+                    ('a',1767427200000,'n','backgroundNotification','promoted','{}'),
+                    ('a',1767427200000,'q','sendText','cancelled','{}'),
+                    ('b',1767427200000,'s','sendText','promoted','{}'),
+                    ('c',1767427200000,'d','sendText','promoted','{}'),
+                    ('a',1767427200000,'x','sendText','promoted','broken'),
+                    ('a',1700000000000,'y','sendText','promoted','{}');''')
+            stats = wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
+            self.assertEqual(stats['sources']['ZCode']['messages'], 2)
+            self.assertEqual(stats['sessions'], 1)
+            self.assertEqual(stats['projects'], 1)
+            self.assertEqual(stats['phrases']['yes'], 1)
+            self.assertIsNone(stats['sources']['ZCode']['tokens'])
+            db.executescript('''CREATE TABLE model_usage(id,session_id,started_at,model_id,status,
+                    input_tokens,cache_read_input_tokens,output_tokens,reasoning_tokens);
+                INSERT INTO model_usage VALUES
+                    ('r','a',1767427200000,'gpt-5','completed',100,80,10,3),
+                    ('s','b',1767427200000,'unknown','completed',20,5,4,0),
+                    ('e','a',1767427200000,'unknown','error',100,0,0,0),
+                    ('x','a',1767427200000,'unknown','completed',-5,0,0,0),
+                    ('y','a',1700000000000,'unknown','completed',100,0,0,0);''')
+        stats = wrapped.collect_all(self.home, 2026, user_home=self.root)[0].summary()
+        self.assertEqual(stats['sources']['ZCode']['tokens'], 134)
+        self.assertEqual(stats['tokens'], {'input_tokens': 120, 'cached_input_tokens': 85,
+                                          'output_tokens': 14, 'reasoning_output_tokens': 3})
 
     def test_opencode_legacy_uses_message_tokens_once(self):
         with closing(sqlite3.connect(self.root / 'opencode.db')) as db:

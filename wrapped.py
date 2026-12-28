@@ -1028,6 +1028,38 @@ def copilot_history(root, activity):
                 add_input(activity, row.get('timestamp'), path.parent.name, row.get('id'), row.get('data'), cwd)
 
 
+def zcode_history(root, activity):
+    with closing(open_store(root / 'db.sqlite')) as db:
+        # The message stream also contains generated continuations and notifications.
+        rows = db.execute("""SELECT i.session_id, i.time_created, i.id, i.payload, s.directory
+                             FROM session_input i JOIN session s ON s.id=i.session_id
+                             WHERE s.parent_id IS NULL AND s.time_deleted IS NULL
+                               AND i.status='promoted' AND i.kind IN ('sendText','sendGoalCommand')""")
+        for tid, raw, key, payload, cwd in rows:
+            try:
+                text = json.loads(payload).get('text')
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                activity.skipped += 1
+                continue
+            add_input(activity, raw, tid, key, text, cwd)
+
+        if not any(db.execute('PRAGMA table_info(model_usage)')):
+            return
+        # Request totals already include cache reads and reasoning. Never add turn totals again.
+        rows = db.execute("""SELECT id, started_at, model_id, input_tokens, cache_read_input_tokens,
+                                    output_tokens, reasoning_tokens FROM model_usage WHERE status='completed'""")
+        for key, raw, model, inputs, cached, outputs, reasoning in rows:
+            try:
+                if stamp(raw).year != activity.year or not key:
+                    continue
+            except (ValueError, TypeError, AttributeError, OSError, OverflowError):
+                activity.skipped += 1
+                continue
+            activity.token_record({'response_id': f'zcode:{key}', 'usage': {
+                'input_tokens': inputs, 'cached_input_tokens': cached,
+                'output_tokens': outputs, 'reasoning_output_tokens': reasoning}}, model)
+
+
 def opencode_usage(activity, key, data):
     tokens = data.get('tokens')
     if not isinstance(tokens, dict) or not key:
@@ -1104,6 +1136,7 @@ def collect_all(home, year, *, user_home=None):
         ('Antigravity', base / '.gemini/antigravity', antigravity_history),
         ('Copilot CLI', base / '.copilot/session-state', copilot_history),
         ('OpenCode', base / '.local/share/opencode', opencode_history),
+        ('ZCode', base / '.zcode/cli/db', zcode_history),
         ('BB', base / '.bb', bb_history),
     ]
     sources, unavailable = {}, []
