@@ -31,7 +31,8 @@ class PromptTest(unittest.TestCase):
             self.assertIn(url, prompt.splitlines())
             self.assertNotIn('SHA-256', prompt)
             self.assertIn(f'wrapped_{lang}.py', prompt)
-            self.assertIn(f'wrapped_{lang}.py post ', prompt)
+            self.assertNotIn('stdin', prompt)
+            self.assertNotIn(f'wrapped_{lang}.py post ', prompt)
             self.assertNotIn('--', prompt)
 
 
@@ -153,6 +154,7 @@ class WrappedTest(unittest.TestCase):
             result = self.cli(lang)
             self.assertEqual(result.returncode, 0, result.stderr)
             out = self.root / result.stdout.decode().strip()
+            self.assertIn(f'wrapped_{lang}.py post {out.name}'.encode(), result.stderr)
             raw = (out / 'summary.json').read_text(encoding='utf-8')
             page = (out / 'index.html').read_text(encoding='utf-8')
             self.assertNotIn(marker, raw + page)

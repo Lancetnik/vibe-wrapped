@@ -2539,7 +2539,16 @@ def main():
         raise SystemExit('Run without arguments or use: post REPORT_FOLDER < roast.txt')
     home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex')
     activity, source = collect_all(home, 2026)
-    print(render(activity, source, Path(__file__).stem.endswith('_ru')).name)
+    script = Path(__file__)
+    ru = script.stem.endswith('_ru')
+    folder = render(activity, source, ru).name
+    print(folder)
+    if script.name in ('wrapped_en.py', 'wrapped_ru.py'):
+        # Keep stdout usable as a path for callers that capture it.
+        command = f'python3 -I -S {script.name} post {folder}'
+        hint = ('Чтобы добавить прожарку из чата в пост, передай её без личных подробностей через stdin в UTF-8'
+                if ru else 'To include the chat roast in the post, pass it without private details via UTF-8 stdin')
+        print(f'{hint} → {command}', file=sys.stderr)
 
 
 # Text prices from https://models.dev/api.json. Refresh with scripts/update_prices.py.
