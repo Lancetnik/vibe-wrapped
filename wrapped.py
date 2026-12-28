@@ -1043,11 +1043,24 @@ def zcode_history(root, activity):
                 continue
             add_input(activity, raw, tid, key, text, cwd)
 
-        if not any(db.execute('PRAGMA table_info(model_usage)')):
+        fields = {r[1] for r in db.execute('PRAGMA table_info(model_usage)')}
+        if not {'id', 'session_id', 'started_at', 'status', 'input_tokens', 'output_tokens'} <= fields:
             return
-        # Request totals already include cache reads and reasoning. Never add turn totals again.
-        rows = db.execute("""SELECT id, started_at, model_id, input_tokens, cache_read_input_tokens,
-                                    output_tokens, reasoning_tokens FROM model_usage WHERE status='completed'""")
+        # Cache reads and reasoning are optional subsets of the request totals.
+        model_id = 'm.model_id' if 'model_id' in fields else 'NULL'
+        cache = 'COALESCE(m.cache_read_input_tokens, 0)' if 'cache_read_input_tokens' in fields else '0'
+        reasoning = 'COALESCE(m.reasoning_tokens, 0)' if 'reasoning_tokens' in fields else '0'
+        # Include child usage only when the entire path to its root is still live.
+        rows = db.execute(f"""WITH RECURSIVE live(id) AS (
+                                  SELECT id FROM session WHERE parent_id IS NULL AND time_deleted IS NULL
+                                  UNION
+                                  SELECT s.id FROM session s JOIN live p ON p.id=s.parent_id
+                                  WHERE s.time_deleted IS NULL
+                              )
+                              SELECT m.id, m.started_at, {model_id}, m.input_tokens, {cache},
+                                     m.output_tokens, {reasoning}
+                              FROM model_usage m JOIN live ON live.id=m.session_id
+                              WHERE m.status='completed'""")
         for key, raw, model, inputs, cached, outputs, reasoning in rows:
             try:
                 if stamp(raw).year != activity.year or not key:
@@ -1484,14 +1497,15 @@ def source_card(s, ru):
     p.text(540, 184, 'МОИ АГЕНТЫ' if ru else 'MY AGENTS', 11, LIME, 'center')
     p.text(540, 308, 'СООБЩЕНИЙ' if ru else 'MESSAGES', 5, LILAC, 'center')
     step = min(175, 810 // len(ranked))
+    size, offset, height = (4, 35, 10) if step < 80 else (5, 52, 20)
     start = 790 - step*len(ranked)//2
     for i, (name, entry) in enumerate(ranked):
         y = start + step*i
         n = entry['messages']
-        p.text(65, y, name.upper(), 5)
-        p.text(1015, y, fmt(n), 5, LILAC, 'right')
-        p.box(65, y+52, 950, 20, PANEL)
-        p.box(65, y+52, max(5, round(950*n/ranked[0][1]['messages'])), 20, LIME if not i else PURPLE)
+        p.text(65, y, name.upper(), size)
+        p.text(1015, y, fmt(n), size, LILAC, 'right')
+        p.box(65, y+offset, 950, height, PANEL)
+        p.box(65, y+offset, max(5, round(950*n/ranked[0][1]['messages'])), height, LIME if not i else PURPLE)
     return p
 
 
