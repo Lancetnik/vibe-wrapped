@@ -1179,6 +1179,54 @@ class WrappedTest(unittest.TestCase):
         self.assertEqual(wrapped.post_cards(['wrapped', 'record', 'credits']),
                          {'wrapped': '01-wrapped.png', 'record': '02-record.png'})
 
+    def test_one_story_sequence_ends_with_the_post_and_preserves_the_album_limit(self):
+        a = wrapped.demo(2026)
+        a.sources = {name: dict(messages=n, chats=10, projects=4, tokens=None, api_equivalent=None,
+                                first='2026-03-01', last='2026-04-01')
+                     for name, n in [('Codex', 5000), ('Pi', 5373)]}
+        for ru in (True, False):
+            s = dict(a.summary(), title=wrapped.badge(a.summary(), ru)[0], source='demo')
+            cards = {k: b'PNG' for k in wrapped.CARD_TITLES}
+            page = wrapped.report(s, cards, ru)
+            self.assertNotIn('data-mode=', page)
+            self.assertNotIn('data-topic=', page)
+            steps = [k for k in cards if k != 'credits'] + ['post']
+            progress = page.split('<nav id="progress"', 1)[1].split('</nav>', 1)[0]
+            self.assertEqual(re.findall(r'href="#(\w+)"', progress), steps)
+            stories, post = page.split('<div id="post"', 1)
+            self.assertEqual(re.findall(r'<figure class="story" id="(\w+)"', stories), steps[:-1])
+            self.assertEqual(re.findall(r'href="#(\w+)" class="button next', stories), steps[1:])
+            self.assertNotIn('id="share"', stories)
+            self.assertLess(post.index('id="caption"'), post.index('id="share"'))
+            self.assertIn('Пик в 20:00' if ru else 'Peak hour · 20:00', page)
+            self.assertIn('20:00 · 857', page)
+            self.assertIn('Сверка тарифов' if ru else 'Rate check', page)
+            self.assertIn('download="context.png"', stories)
+            self.assertIn('data-post="10-tokens.png"', stories)
+            self.assertNotIn('credits.png', stories)
+            self.assertEqual(page.count('data-post="'), 10)
+            self.assertIn('<h2>Pi</h2>', page)
+            self.assertIn('download="credits.png"', post)
+
+    def test_story_sequence_skips_missing_data_and_handles_partial_usage(self):
+        a = wrapped.Activity(2026)
+        a.add(datetime(2026, 2, 1, 13), 'chat')
+
+        def story():
+            stats = dict(a.summary(), title='First contact', source='all')
+            cards = {name: b'PNG' for name, card in wrapped.deck(a, stats, False)}
+            return wrapped.report(stats, cards, False)
+
+        first = ['wrapped', 'rhythm', 'weekend', 'record']
+        self.assertEqual(re.findall(r'<figure class="story" id="(\w+)"', story()), first)
+        a.checked = 1
+        a.usage['unsplit_tokens'] = 73000
+        page = story()
+        self.assertEqual(re.findall(r'<figure class="story" id="(\w+)"', page), first + ['swearing', 'tokens'])
+        self.assertIn('73 000', page)
+        self.assertNotIn('models.dev', page)
+        self.assertEqual(page.count('data-post="'), 6)
+
     def test_personal_roast_updates_only_the_offline_post(self):
         a = wrapped.Activity(2026)
         a.add(datetime(2026, 2, 1), 'chat')
@@ -1193,6 +1241,7 @@ class WrappedTest(unittest.TestCase):
             updated = page.read_text(encoding='utf-8')
             self.assertEqual(updated.count('<script'), 1)
             self.assertIn(wrapped.escape(text), updated)
+            self.assertEqual(updated.split('<!--post-->')[0], original.split('<!--post-->')[0])
             self.assertEqual(updated.split('<!--/post-->')[1], original.split('<!--/post-->')[1])
             self.check_album(updated, self.root, json.loads(summary)['cards'][:-1], text)
             self.assertEqual((self.root / 'summary.json').read_bytes(), summary)

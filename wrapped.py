@@ -1675,9 +1675,7 @@ def daily_label(count, ru):
     return 'MESSAGE IN ONE DAY' if count == 1 else 'MESSAGES IN ONE DAY'
 
 
-def record_card(s, ru):
-    p = frame(s, s['source'] == 'demo')
-    day = date.fromisoformat(s['peak_date'])
+def day_labels(day, ru):
     if ru:
         months = ('ЯНВАРЯ', 'ФЕВРАЛЯ', 'МАРТА', 'АПРЕЛЯ', 'МАЯ', 'ИЮНЯ', 'ИЮЛЯ', 'АВГУСТА',
                   'СЕНТЯБРЯ', 'ОКТЯБРЯ', 'НОЯБРЯ', 'ДЕКАБРЯ')
@@ -1688,7 +1686,14 @@ def record_card(s, ru):
                   'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER')
         weekdays = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
         label = f'{months[day.month-1]} {day.day}'
-    p.text(540, 151, weekdays[day.weekday()], 6, LILAC, 'center')
+    return weekdays[day.weekday()], label
+
+
+def record_card(s, ru):
+    p = frame(s, s['source'] == 'demo')
+    day = date.fromisoformat(s['peak_date'])
+    weekday, label = day_labels(day, ru)
+    p.text(540, 151, weekday, 6, LILAC, 'center')
     p.text(540, 236, label, 12, PAPER, 'center')
     peak = s['peak_messages']
     p.text(540, 400, peak, min(27, 940 // (6*len(str(peak))-1)), LIME, 'center')
@@ -1893,13 +1898,178 @@ def roast(s, ru):
             f'Peak hour: {hour:02}:00. Your agent has a recurring calendar event called “Brace yourself”.')
 
 
+REPORT_CSS = """
+:root{color-scheme:dark;--ink:#14112d;--paper:#fff5e3;--dim:#bfb1e5;--line:#403863;--panel:#211c40;
+  --lime:#c0ff58;--pink:#ff87bb;--violet:#896bff;--header:78px}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{scroll-padding-top:var(--header)}
+body{background:var(--ink);color:var(--paper);font:16px/1.5 system-ui,sans-serif;max-width:1120px;
+  margin:auto;padding:0 clamp(16px,4vw,48px);font-variant-numeric:tabular-nums}
+a{color:var(--lime)}
+img{display:block;width:100%;height:auto}
+button,.button{font:600 15px/1.3 system-ui;color:inherit;cursor:pointer;background:none;
+  padding:12px 19px;border-radius:30px;border:1px solid var(--line);text-decoration:none}
+.primary{color:var(--ink);background:var(--lime);border-color:transparent}
+button:hover,.button:hover{border-color:var(--dim);filter:brightness(1.1)}
+:focus-visible{outline:3px solid var(--pink);outline-offset:3px}
+.story:focus,#post:focus{outline:none}
+.story:focus-visible .eyebrow,#post:focus-visible #post-title{text-decoration:underline;text-underline-offset:5px}
+h1,h2,h3,p,figure,dl{margin:0}
+h1,h2{font-size:clamp(38px,5.5vw,68px);line-height:1.04;letter-spacing:-.035em;font-weight:800;
+  margin:16px 0 20px;text-wrap:balance;overflow-wrap:anywhere;color:var(--lime)}
+h1{font-size:clamp(50px,7vw,86px)}
+h3{font-size:18px;margin:20px 0 10px}
+p,small,footer,dt,summary{color:var(--dim)}
+p{max-width:68ch}
+small{display:block;font-size:14px}
+header{height:var(--header);position:sticky;top:0;background:var(--ink);z-index:2}
+.brand,.eyebrow,#post-title,#counter{font:700 13px/1.45 ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.07em}
+.brand,.actions,.row{display:flex;align-items:center;gap:10px}
+.row{justify-content:space-between}
+header .row{height:calc(100% - 14px)}
+.brand{font-size:15px;letter-spacing:.02em}
+.brand svg{width:24px;fill:var(--lime)}
+.brand span,#counter{color:var(--dim)}
+.eyebrow{color:var(--pink)}
+#progress{display:flex;gap:5px}
+#progress a{flex:1;padding:9px 0;margin:-9px 0}
+#progress a:after{content:'';display:block;height:4px;border-radius:3px;background:var(--line)}
+#progress a.done:after{background:var(--lime)}
+#progress a:hover:after{background:var(--pink)}
+.story{display:grid;grid-template-columns:1.18fr 1fr;grid-template-areas:'copy card' 'extra extra';
+  align-items:center;align-content:center;column-gap:clamp(28px,6vw,80px);
+  min-height:min(820px,calc(100svh - var(--header)));padding:clamp(30px,6vh,70px) 0;
+  border-bottom:1px solid var(--line)}
+.story:nth-child(even){grid-template-columns:1fr 1.18fr;grid-template-areas:'card copy' 'extra extra'}
+.story .card{grid-area:card;max-width:100%;justify-self:center;position:relative}
+.card img{width:auto;max-width:100%;max-height:68vh;max-height:min(570px,68svh);height:auto;
+  border-radius:20px;border:1px solid var(--line);box-shadow:0 20px 54px #08032078}
+.card:after{content:'↓ PNG';position:absolute;bottom:14px;right:14px;background:var(--paper);color:var(--ink);
+  padding:6px 12px;border-radius:16px;font:700 12px monospace;opacity:0}
+.card:is(:focus-visible,:hover):after{opacity:1}
+figcaption{grid-area:copy;min-width:0}
+.lead{font-size:clamp(17px,2vw,22px);line-height:1.55;color:var(--paper);max-width:34ch}
+figcaption small{margin-top:14px}
+.next{display:inline-flex;align-items:center;gap:16px;margin-top:30px}
+.next span{font-size:19px;line-height:1}
+.story details{grid-area:extra;width:100%;margin-top:24px}
+details{font-size:15px;min-width:0}
+summary{font-weight:600;cursor:pointer;width:fit-content;padding:9px 0}
+summary:hover{color:var(--paper)}
+details[open] summary{color:var(--paper)}
+.detail{margin:8px 0;background:var(--panel);padding:clamp(14px,3vw,30px);border-radius:16px}
+dl.rows{margin-top:12px}
+.rows .row{padding:9px 0;border-bottom:1px solid var(--line)}
+.rows dt,.rank span{overflow-wrap:anywhere}
+.rows dd,.rank b{text-align:right;flex-shrink:0}
+dd{margin:0;font-weight:650}
+.rank{display:grid;gap:10px}
+.rank .row{font-size:14px;margin-bottom:5px}
+.track{height:8px;background:var(--line);border-radius:8px}
+.track i{display:block;background:var(--violet);border-radius:8px;height:100%}
+.rank>div:first-child i{background:var(--lime)}
+.bars{display:flex;gap:clamp(2px,.5vw,6px);align-items:end;height:128px;
+  background:repeating-linear-gradient(to top,var(--line) 0 1px,transparent 1px 33.333%)}
+.bars button{flex:1;height:100%;padding:0;border:0;border-radius:0;display:flex;align-items:end;min-width:0}
+.bars i{background:var(--violet);width:100%;border-radius:3px 3px 0 0}
+.bars .peak i{background:var(--lime)}
+.bars button:is(:hover,:focus-visible) i{background:var(--pink)}
+.chart output{display:block;color:var(--dim);font-size:13px;margin:6px 0 0;text-align:center}
+.ticks{display:grid;margin-top:8px;font:12px monospace;color:var(--dim);text-align:center}
+.heat{display:grid;grid-template-columns:2em repeat(24,minmax(0,1fr));gap:3px;align-items:center;text-align:center}
+.heat i{height:clamp(12px,2vw,22px);background:#574991;background:color-mix(in srgb,var(--lime) var(--i),#2a224e);border-radius:2px}
+.heat small,.heat b{font:12px monospace;color:var(--dim)}
+.scroll{overflow:auto}
+table{width:100%;font-size:14px;white-space:nowrap;border-collapse:collapse;text-align:right}
+td,th{padding:10px 8px;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left}
+th{color:var(--lime)}
+.scroll+small,details p{margin-top:12px}
+footer{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;margin:32px 0 8px}
+footer a{color:inherit;overflow-wrap:anywhere}
+#post{min-height:calc(100svh - var(--header));display:grid;align-content:center;padding:24px 0}
+aside{background:var(--panel);border-radius:20px;padding:clamp(18px,4vw,42px)}
+#post-title{font-size:16px;color:var(--lime);margin:0}
+#post-strip{display:grid;grid-template-columns:repeat(10,1fr);gap:6px;margin:20px 0}
+#post-strip img{border-radius:6px}
+article{font-size:clamp(16px,1.8vw,21px);white-space:pre-wrap;overflow-wrap:anywhere;border-left:4px solid var(--pink);
+  padding-left:1em;margin:1.25em 0;max-width:72ch}
+.actions{gap:8px;flex-wrap:wrap;margin-bottom:12px}
+#credits img{max-width:210px;border-radius:14px;border:1px solid var(--line);margin:14px 0}
+footer{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;margin:24px 0}
+footer a{color:var(--dim);overflow-wrap:anywhere}
+footer a:last-child{margin-left:auto;color:var(--lime)}
+@media(max-width:740px){
+ :root{--header:58px}
+ .brand{font-size:13px;gap:6px}
+ .brand svg{width:19px}
+ #counter{font-size:12px}
+ button,.button{font-size:14px;padding:11px 15px}
+ .story,.story:nth-child(even){grid-template-columns:minmax(0,1fr);grid-template-areas:'card' 'copy' 'extra';
+   padding:24px 0;min-height:min(900px,calc(100svh - var(--header)))}
+ .story .card{margin-bottom:20px}
+ .card img{max-height:44vh;max-height:min(420px,44svh);border-radius:14px}
+ figcaption{text-align:center}
+ h1,h2{font-size:clamp(30px,8.5vw,46px);margin:8px 0 12px}
+ .lead{margin:auto;font-size:16px}
+ figcaption small{margin-top:8px;font-size:12px}
+ .next{margin-top:18px}
+ .story details{margin-top:8px}
+ .story summary{margin:auto;font-size:14px}
+ .heat{gap:2px}.heat small{font-size:10px;justify-self:center}.heat small:nth-child(odd){visibility:hidden}
+ #post-strip{grid-template-columns:repeat(5,1fr);margin:12px 0}
+ #post{padding:16px 0}
+ article{margin:1em 0}
+}
+@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+"""
+
+
 POST_SCRIPT = r"""(() => {
   const get = id => document.getElementById(id);
   const ru = document.documentElement.lang === 'ru';
+  const steps = Array.from(document.querySelectorAll('main > .story, main > #post'));
+  const progress = Array.from(get('progress').children);
+  const header = document.querySelector('header');
+  let current = -1;
+  function followScroll() {
+    const marker = header.offsetHeight + Math.min(window.innerHeight * 0.32, 320);
+    let active = 0;
+    while (active + 1 < steps.length && steps[active + 1].getBoundingClientRect().top <= marker) active++;
+    if (current === active) return;
+    current = active;
+    progress.forEach((link, i) => {
+      link.classList.toggle('done', i <= current);
+      if (i === current) link.setAttribute('aria-current', 'step');
+      else link.removeAttribute('aria-current');
+    });
+    get('counter').textContent = String(current + 1).padStart(2, '0') + ' / ' + String(steps.length).padStart(2, '0');
+  }
+  window.addEventListener('scroll', followScroll, {passive:true});
+  window.addEventListener('resize', followScroll);
+  document.addEventListener('toggle', followScroll, true);
+  followScroll();
+  document.addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.target.closest('details')) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const target = steps[current + (e.key === 'ArrowRight' ? 1 : -1)];
+    if (target) {
+      e.preventDefault();
+      target.focus({preventScroll:true});
+      target.scrollIntoView();
+    }
+  });
+  document.querySelectorAll('.bars button').forEach(button => {
+    const reveal = () => {
+      button.closest('.chart').querySelector('output').textContent = button.getAttribute('aria-label');
+    };
+    button.onclick = button.onfocus = button.onpointerenter = reveal;
+  });
   const caption = get('caption');
   const share = get('share');
   const status = get('post-status');
-  const links = Array.from(document.querySelectorAll('nav a[data-post]'));
+  const links = Array.from(document.querySelectorAll('a[data-post]'));
   const text = caption.textContent;
   for (const link of links) {
     const img = link.querySelector('img').cloneNode();
@@ -1959,7 +2129,8 @@ def fill_post(page, body):
     """Use only the selected, embedded PNGs. Updating a roast never reads session logs."""
     before, start, rest = page.partition('<!--post-->')
     _, end, after = rest.partition('<!--/post-->')
-    images = re.findall(r'data-post="(\d{2}-[a-z]+\.png)" href="data:image/png;base64,([A-Za-z0-9+/=]+)"', after)
+    # Older reports put the post before the gallery. Never scan the old caption or ZIP.
+    images = re.findall(r'data-post="(\d{2}-[a-z]+\.png)" href="data:image/png;base64,([A-Za-z0-9+/=]+)"', before + after)
     if not start or not end or len(images) > 10 or not body.strip():
         raise ValueError('Expected a Vibe Wrapped report and a non-empty roast.')
     ru = '<html lang="ru">' in before
@@ -1971,21 +2142,230 @@ def fill_post(page, body):
             archive.writestr(name, base64.b64decode(encoded, validate=True))
         archive.writestr('post.txt', f'{body}\n\n{link}')
     data = base64.b64encode(buf.getvalue()).decode('ascii')
-    title = 'Готовый пост' if ru else 'Ready to share'
+    title = 'Твоя прожарка' if ru else 'Your roast'
     share = 'Поделиться постом' if ru else 'Share post'
     copy = 'Скопировать текст' if ru else 'Copy caption'
     download = 'Скачать пост' if ru else 'Download post'
     hint = ('В архиве — карточки по порядку и подпись в post.txt.' if ru else
             'The ZIP includes numbered cards and the caption in post.txt.')
     widget = f'''<aside aria-labelledby="post-title">
-<div id="post-title">{title} · {len(images)} PNG</div>
-<div id="post-strip"></div>
+<h2 id="post-title">{title}</h2>
 <article id="caption">{escape(body)}\n\n<a href="{link}">{link}</a></article>
+<h3>{'Поделиться итогами' if ru else 'Share your year'} · {len(images)} PNG</h3>
+<div id="post-strip"></div>
 <div class="actions"><button id="share" class="primary" hidden>{share}</button>
-<a id="post-zip" class="primary" download="vibe-wrapped.zip" href="data:application/zip;base64,{data}">{download} · ZIP</a>
+<a id="post-zip" class="button primary" download="vibe-wrapped.zip" href="data:application/zip;base64,{data}">{download} · ZIP</a>
 <button id="copy" hidden>{copy}</button></div>
 <small id="post-status" role="status">{hint}</small></aside>'''
     return before + start + widget + end + after
+
+
+def report_rows(metrics):
+    return '<dl class="rows">' + ''.join(
+        f'<div class="row"><dt>{escape(k)}</dt><dd>{escape(fmt(v))}</dd></div>'
+        for k, v in metrics if v is not None) + '</dl>'
+
+
+def report_bars(values, labels, step=1, suffix=''):
+    high = max(values) or 1
+    bars, ticks, selected = [], [], ''
+    for i, (n, label) in enumerate(zip(values, labels)):
+        peak = 'peak' if n == high else ''
+        title = label + suffix + ' · ' + fmt(n)
+        if peak and not selected:
+            selected = title
+        bars.append(f'<button class="{peak}" aria-label="{title}"><i style="height:{100*n/high:.2f}%"></i></button>')
+        ticks.append(f'<span>{label if i % step == 0 else ""}</span>')
+    return ('<div class="chart"><div class="bars">' + ''.join(bars) + '</div>'
+            f'<div class="ticks" style="grid-template-columns:repeat({len(values)},1fr)">' + ''.join(ticks) +
+            f'</div><output>{selected}</output></div>')
+
+
+def report_ranking(items, formatter=fmt):
+    ranked = sorted(items.items(), key=lambda item: -item[1])
+    high = ranked[0][1] or 1
+    bars = []
+    for name, amount in ranked[:5]:
+        bars.append(f'<div><div class="row"><span>{escape(name)}</span><b>{escape(formatter(amount))}</b></div>'
+                    f'<div class="track"><i style="width:{100*amount/high:.2f}%"></i></div></div>')
+    return '<div class="rank">' + ''.join(bars) + '</div>'
+
+
+def story_facts(s, ru):
+    """Each story uses only the aggregates behind its card."""
+    def t(en, rus):
+        return rus if ru else en
+
+    n = s['messages']
+    weekday, day = day_labels(date.fromisoformat(s['peak_date']), ru)
+    day = day.lower() if ru else day.title()
+    title, _, count = badge(s, False)
+    share = f'{count/n:.0%}'
+    intro = {
+        'FIRST CONTACT': t(f'Your first recorded message was on {s["first"]}.',
+                           f'Первое сообщение в истории за год — {s["first"]}.'),
+        'NIGHT OWL': t(f'You sent {share} of your messages between midnight and 6 AM.',
+                       f'С полуночи до шести утра ты отправил {share} всех сообщений.'),
+        'WEEKEND BOSS': t(f'{share} of your messages landed on weekends.',
+                          f'На субботу и воскресенье пришлось {share} всех сообщений.'),
+        'STREAK MASTER': t(f'You chatted with agents for {count} days in a row.',
+                           f'Дней подряд, когда ты писал агентам, — {count}.'),
+        'EARLY BIRD': t(f'You sent {share} of your messages between 6 and 11 AM.',
+                        f'С шести до одиннадцати утра ты отправил {share} всех сообщений.'),
+        'ONE MORE FIX': t(f'Your busiest day was {day} with {fmt(count)} messages.',
+                          f'{day} ты отправил {fmt(count)} {ru_messages(count)} за один день.'),
+    }[title]
+    hour, peak, weekend = s['peak_hour'], s['peak_messages'], s['weekend']
+    at, messages = f'{hour:02}:00', s['hours'][hour]
+    facts = {
+        'wrapped': (s['title'].capitalize(), intro),
+        'rhythm': (t(f'Peak hour · {at}', f'Пик в {at}'),
+                   t(f'{fmt(messages)} of your messages landed between {at} and {hour:02}:59.',
+                     f'С {at} до {hour:02}:59 ты отправил {fmt(messages)} {ru_messages(messages)}.')),
+        'weekend': (t(f'{weekend/n:.0%} on weekends', f'{weekend/n:.0%} в выходные'),
+                    t(f'Saturday and Sunday accounted for {fmt(weekend)} of {fmt(n)} messages.',
+                      f'В субботу и воскресенье ты отправил {fmt(weekend)} из {fmt(n)} сообщений.')),
+        'record': (f'{weekday.capitalize()}, {day}', t(f'Your busiest day reached {fmt(peak)} messages.',
+                                                      f'В этот день ты отправил {fmt(peak)} {ru_messages(peak)}. Это твой рекорд.')),
+    }
+    if s['sources']:
+        leader = max(s['sources'], key=lambda k: s['sources'][k]['messages'])
+        pct = f"{s['sources'][leader]['messages']/n:.0%}"
+        facts['sources'] = (leader, t(f'{pct} of your messages went to this agent.',
+                                      f'На этого агента пришлось {pct} твоих сообщений.'))
+    if s['subagent_chats']:
+        count = fmt(s['subagent_chats'])
+        facts['agents'] = (t('Your team', 'Твоя команда'),
+                           t(f'Codex recorded {count} subagent chats alongside your main sessions.',
+                             f'Помимо основных сессий Codex сохранил ещё {count} чатов субагентов.'))
+    if s['tool_calls']:
+        calls = s['tool_calls']
+        total = sum(calls.values())
+        pct = f"{calls.get('subagent', 0)/total:.0%}"
+        facts['tools'] = (t(f'{fmt(total)} operations', 'За кулисами'),
+                          t(f'Subagents accounted for {pct} of tool calls in Codex.',
+                            f'На субагентов пришлось {pct} вызовов инструментов в Codex.'))
+    if s['main_compactions']:
+        high = s['max_compactions_in_chat']
+        facts['context'] = (t('A fresh start', 'С чистого листа'),
+                            t(f'The most context compactions in a single Codex chat was {high}.',
+                              f'Рекорд по числу сжатий контекста в одном чате Codex — {high}.'))
+    if s['swearing']:
+        sw = s['swearing']
+        flagged, checked = fmt(sw['flagged']), fmt(sw['checked'])
+        facts['swearing'] = (t(f'{rate_label(sw)} with strong language', f'{rate_label(sw)} с крепкими выражениями'),
+                             t(f'The filter flagged {flagged} out of {checked} messages.',
+                               f'Фильтр нашёл совпадения в {flagged} из {checked} сообщений.'))
+    if s['phrases']:
+        word = max(s['phrases'], key=s['phrases'].get)
+        count = s['phrases'][word]
+        heading = {'.': t('Just a period', 'Одна точка'), '?': t('Just a question mark', 'Один вопросительный знак')}
+        facts['phrases'] = (heading.get(word, t(f'“{word}”', f'«{word}»')),
+                            t(f'You sent {fmt(count)} messages with just “{word}”.',
+                              f'Ты отправил {fmt(count)} {ru_messages(count)} с одной лишь репликой «{word}».'))
+    if s['tokens']:
+        total = sum(s['tokens'].get(k, 0) for k in ('input_tokens', 'output_tokens', 'unsplit_tokens'))
+        cost = s['api_equivalent']
+        if cost:
+            pct = '100%' if cost['priced_tokens'] == total else f"{min(99.9, cost['priced_tokens'] / total * 100):.1f}%"
+            facts['tokens'] = (t('API estimate', 'По ценам API') + ' · ' + usd(cost['standard_usd']),
+                               t(f'Public rates cover {pct} of {fmt(total)} tokens. Actual charges may differ.',
+                                 f'Всего токенов — {fmt(total)}. Тарифы известны для {pct}. Фактические расходы могут отличаться.'))
+        else:
+            facts['tokens'] = (fmt(total), t('Tokens recorded. No rates available for these records.',
+                                             'Столько токенов нашлось в истории. Данных для оценки стоимости не хватает.'))
+    return facts
+
+
+def story_details(s, ru, metrics, comparisons, breakdown, heat, labels):
+    """Keep the original breakdowns beside the card they explain."""
+    def t(en, rus):
+        return rus if ru else en
+
+    details = {}
+
+    def add(key, title, content):
+        details.setdefault(key, []).append((title, content))
+
+    add('wrapped', t('Year in numbers', 'Год в цифрах'), report_rows(metrics['totals']))
+    if breakdown:
+        add('sources' if len(s['sources']) > 1 else 'wrapped',
+            t('By agent', 'По агентам'), breakdown)
+    hours = report_bars(s['hours'], [f'{i:02}' for i in range(24)], 4, ':00')
+    months = report_bars(s['months'], t('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec',
+                                         'Янв Фев Мар Апр Май Июн Июл Авг Сен Окт Ноя Дек').split())
+    weekdays = report_bars(s['weekdays_mon_sun'], labels)
+    add('rhythm', t('Messages by local hour', 'Сообщения по часам'),
+        f'{hours}<div class="heat">{heat}</div>')
+    add('weekend', t('By weekday', 'По дням недели'), weekdays)
+    add('record', t('Messages by month', 'Сообщения по месяцам'), months + report_rows(metrics['rhythm']))
+    if metrics['agents']:
+        key = next((name for name, field in [('agents', 'subagent_chats'), ('tools', 'tool_calls'),
+                                              ('context', 'main_compactions'), ('sources', 'sources')]
+                    if s[field] and (name != 'sources' or len(s['sources']) > 1)), 'wrapped')
+        add(key, t('Codex activity', 'Активность в Codex'), report_rows(metrics['agents']))
+    if s['swearing']:
+        add('swearing', t('Messages checked', 'Проверка сообщений'), report_rows(metrics['swearing']))
+    if s['phrases']:
+        add('phrases', t('Short replies', 'Короткие реплики'), report_rows(metrics['phrases']))
+    if s['tokens']:
+        cost = s['api_equivalent']
+        chart = report_ranking(cost['usd_by_model'], usd) if cost else ''
+        add('tokens', t('Token breakdown', 'Расход токенов'), chart + report_rows(metrics['tokens']))
+        if comparisons:
+            add('tokens', t('Rate check', 'Сверка тарифов') + f' · models.dev · {MODELS_DEV_DATE}',
+                report_rows(comparisons))
+    result = {}
+    for key, items in details.items():
+        heading = items[0][0]
+        body = items[0][1] + ''.join(f'<h3>{label}</h3>{html}' for label, html in items[1:])
+        result[key] = f'<details><summary>{heading}</summary><div class="detail">{body}</div></details>'
+    return result
+
+
+def story_flow(cards, facts, details, ru):
+    def t(en, rus):
+        return rus if ru else en
+
+    selected = post_cards(cards)
+    names = [name for name in (cards or facts) if name != 'credits']
+    steps, stories = [], []
+    credits = ''
+
+    def image(name):
+        url = 'data:image/png;base64,' + base64.b64encode(cards[name]).decode('ascii')
+        attr = f' data-post="{selected[name]}"' if name in selected else ''
+        label = card_title(name, ru)
+        hint = t('Save PNG', 'Сохранить PNG')
+        return (f'<a class="card" title="{hint}"{attr} href="{url}" download="{name}.png">'
+                f'<img src="{url}" alt="{label}" width="1080" height="1350"></a>')
+
+    for i, name in enumerate(names):
+        label = card_title(name, ru)
+        steps.append(f'<a href="#{name}" aria-label="{label}" title="{label}"></a>')
+        title, text = facts[name]
+        tag = 'h1' if i == 0 else 'h2'
+        card = image(name) if cards else ''
+        target = names[i+1] if i+1 < len(names) else 'post'
+        button = t('Next', 'Дальше')
+        hint = ''
+        if i == 0:
+            hint = '<small>' + t('Select any card to save its PNG.', 'Нажми на любую карточку, чтобы сохранить PNG.') + '</small>'
+            button = t('Start', 'Листать')
+        if target == 'post':
+            button = t('See my roast', 'К прожарке')
+        stories.append(f'''<figure class="story" id="{name}" tabindex="-1">
+{card}{details.get(name, '')}
+<figcaption><div class="eyebrow">{label}</div>
+<{tag}>{escape(title)}</{tag}><p class="lead">{escape(text)}</p>{hint}
+<a href="#{target}" class="button next{' primary' if i == 0 or target == 'post' else ''}">{button} <span>↓</span></a>
+</figcaption></figure>''')
+    finale = t('Your roast', 'Твоя прожарка')
+    steps.append(f'<a href="#post" aria-label="{finale}" title="{finale}"></a>')
+    if 'credits' in cards:
+        title = t('Closing card', 'Финальная карточка')
+        credits = f'<details id="credits"><summary>{title}</summary>{image("credits")}</details>'
+    return ''.join(steps), ''.join(stories), credits
 
 
 def report(s, cards, ru):
@@ -2000,53 +2380,65 @@ def report(s, cards, ru):
         for h, n in enumerate(row):
             intensity = round(math.sqrt(n/high)*100)
             heat += f'<i title="{labels[d]} {h:02}:00 — {n}" style="--i:{intensity}%"></i>'
-    metrics = [
+    projects = s['projects']
+    if projects and s['sessions_with_project'] < s['sessions']:
+        projects = fmt(projects) + '+'
+    totals = [
+        (t('First message', 'Первое сообщение'), s['first']), (t('Last message', 'Последнее сообщение'), s['last']),
         (t('Messages', 'Сообщений'), s['messages']), (t('Sessions', 'Сессий'), s['sessions']),
-        (t('Projects found', 'Найдено проектов'), s['projects']),
-        (t('Active days', 'Активных дней'), s['active_days']), (t('Longest streak, days', 'Дней подряд'), s['longest_streak']),
+        (t('Projects found', 'Проектов'), projects), (t('Active days', 'Активных дней'), s['active_days'])
+    ]
+    rhythm = [
+        (t('Longest streak, days', 'Дней подряд'), s['longest_streak']),
         (t('Longest gap, full days', 'Дней без сообщений подряд'), s['longest_quiet_days']),
         (t('Most messages in a chat', 'Рекорд сообщений в чате'), s['max_messages_in_chat']),
+        (t('Busiest day', 'Самый активный день'), s['peak_date']),
+        (t('Messages that day', 'Сообщений за этот день'), s['peak_messages']),
+        (t('Weekend messages', 'В выходные'), s['weekend']),
+        (t('Midnight to 06:00', 'С полуночи до 06:00'), s['night_00_06'])]
+    agents = [(name, value) for name, value in [
         (t('Subagent chats', 'Сессий субагентов'), s['subagent_chats']),
         (t('Concurrent chats, at least', 'Чатов параллельно, минимум'), s['peak_parallel_chats']),
         (t('Main compactions', 'Сжатий основного агента'), s['main_compactions']),
-        (t('Weekend messages', 'В выходные'), s['weekend']), (t('Midnight to 06:00', 'С полуночи до 06:00'), s['night_00_06'])]
+        (t('Most compactions in one chat', 'Максимум сжатий за чат'), s['max_compactions_in_chat'])
+    ] if value is not None]
     if s['tool_calls']:
-        metrics.extend([(t('Main operations', 'Операций Codex'), s['tool_calls'].get('main')),
-                        (t('Subagent operations', 'Операций субагентов'), s['tool_calls'].get('subagent'))])
+        agents.extend([(t('Main operations', 'Операций Codex'), s['tool_calls'].get('main')),
+                       (t('Subagent operations', 'Операций субагентов'), s['tool_calls'].get('subagent'))])
+    tokens, comparisons, swearing, phrases = [], [], [], []
     if s['tokens']:
         u = s['tokens']
         if u.get('input_tokens') or u.get('output_tokens'):
-            metrics.extend([(t('Input tokens', 'Входных токенов'), u.get('input_tokens', 0)),
+            tokens.extend([(t('Input tokens', 'Входных токенов'), u.get('input_tokens', 0)),
                             (t('Of which cached', 'Из них в кеше'), u.get('cached_input_tokens', 0)),
                             (t('Output tokens', 'Выходных токенов'), u.get('output_tokens', 0)),
                             (t('Of which reasoning', 'Из них на рассуждения'), u.get('reasoning_output_tokens', 0))])
         if u.get('unsplit_tokens'):
-            metrics.append((t('Tokens without breakdown', 'Токенов без разбивки'), u['unsplit_tokens']))
+            tokens.append((t('Tokens without breakdown', 'Токенов без разбивки'), u['unsplit_tokens']))
         if s['model_responses']:
-            metrics.extend((t('Responses: ', 'Ответов: ')+k, v) for k, v in s['model_responses'].items())
+            tokens.extend((t('Responses: ', 'Ответов: ')+k, v) for k, v in s['model_responses'].items())
     estimate = s['api_equivalent']
     if estimate:
-        metrics.append((t('API equivalent', 'Эквивалент по API'), usd(estimate['standard_usd'])))
+        tokens.append((t('API equivalent', 'Эквивалент по API'), usd(estimate['standard_usd'])))
         if estimate['unpriced_tokens']:
-            metrics.append((t('Tokens without a rate', 'Токенов без тарифа'), estimate['unpriced_tokens']))
-        metrics.extend((k + ' / API', usd(v)) for k, v in estimate['usd_by_model'].items())
+            tokens.append((t('Tokens without a rate', 'Токенов без тарифа'), estimate['unpriced_tokens']))
+        tokens.extend((k + ' / API', usd(v)) for k, v in estimate['usd_by_model'].items())
         check = estimate['models_dev']
         if check['priced_tokens']:
-            metrics.append((t('Tokens priced by models.dev', 'Токенов с ценой в models.dev'), check['priced_tokens']))
+            comparisons.append((t('Tokens priced by models.dev', 'Токенов с ценой в models.dev'), check['priced_tokens']))
         if check['compared_tokens']:
             delta = check['delta_usd']
             diff = ('+' if delta > 0 else '−') + usd(abs(delta)) if delta else '$0.00'
-            metrics.extend([(t('Tokens compared', 'Сверено токенов'), check['compared_tokens']),
+            comparisons.extend([(t('Tokens compared', 'Сверено токенов'), check['compared_tokens']),
                             (t('Same responses · direct', 'Те же ответы · прямой API'), usd(check['direct_usd'])),
                             (t('Same responses · models.dev', 'Те же ответы · models.dev'), usd(check['compared_usd'])),
                             (t('Difference · models.dev − direct', 'Разница · models.dev − прямой API'), diff)])
     if s['swearing']:
         sw = s['swearing']
         label = t('Messages with strong language', 'Сообщений с крепкими выражениями')
-        metrics.append((f"{label} · {sw['flagged']} / {sw['checked']}", rate_label(sw)))
+        swearing.append((f"{label} · {sw['flagged']} / {sw['checked']}", rate_label(sw)))
     if s['phrases']:
-        metrics.extend((t(f'Messages: “{k}”', f'Сообщения «{k}»'), v) for k, v in s['phrases'].items())
-    tiles = ''.join(f'<div><strong>{escape(fmt(v))}</strong>{escape(k)}</div>' for k, v in metrics if v is not None)
+        phrases.extend((t(f'Messages: “{k}”', f'Сообщения «{k}»'), v) for k, v in s['phrases'].items())
     breakdown = ''
     if s['sources']:
         heads = t(['Source', 'Messages', 'Sessions', 'Projects', 'Tokens', 'API equivalent', 'Observed dates'],
@@ -2059,21 +2451,18 @@ def report(s, cards, ru):
             breakdown += '<tr>' + ''.join(f'<td>{escape(fmt(x))}</td>' for x in values) + '</tr>'
         breakdown += '</table></div><small>' + t('— means unavailable. Parallelism, tools, compaction and subagent metrics cover Codex only.',
                                                  'Прочерк — нет данных. Параллельность, операции, сжатия и субагенты — только Codex.') + '</small>'
+    coverage = ''
     if s['projects']:
         known, total = fmt(s['sessions_with_project']), fmt(s['sessions'])
-        breakdown += '<p>' + t(f'Project identified for {known} of {total} sessions. Matching folders and recognized worktrees or clones count once across agents.',
+        coverage += '<p>' + t(f'Project identified for {known} of {total} sessions. Matching folders and recognized worktrees or clones count once across agents.',
                                f'Проект определён для {known} из {total} сессий. Одинаковые папки, распознанные worktree и копии репозитория считаются один раз.') + '</p>'
     if s['unavailable']:
-        breakdown += '<p>' + t('Could not read: ', 'Не удалось прочитать: ') + ', '.join(s['unavailable']) + '</p>'
-    months = ''.join(f'<div><small>{fmt(v)}</small><i style="height:{round(115*v/max(s["months"]))}px"></i>'
-                     f'<small>{i:02}</small></div>' for i, v in enumerate(s['months'], 1))
-    images = []
-    selected = post_cards(cards)
-    for name, data in cards.items():
-        url = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
-        attr = f' data-post="{selected[name]}"' if name in selected else ''
-        images.append(f'<a{attr} href="{url}" download="{name}.png"><img src="{url}" alt="{card_title(name, ru)}" width="1080" height="1350"></a>')
-    gallery = ''.join(images)
+        coverage += '<p>' + t('Could not read: ', 'Не удалось прочитать: ') + ', '.join(s['unavailable']) + '</p>'
+    facts = story_facts(s, ru)
+    metrics = {'totals': totals, 'rhythm': rhythm, 'agents': agents, 'tokens': tokens,
+               'swearing': swearing, 'phrases': phrases}
+    details = story_details(s, ru, metrics, comparisons, breakdown, heat, labels)
+    steps, stories, credits = story_flow(cards, facts, details, ru)
     notes = t('Local time. Dates show observed messages, not guaranteed coverage. Missing metrics are omitted. '
               'Operations include attempts and waits, not completed tasks. '
               'Concurrency uses overlapping completed turns, not hours worked.',
@@ -2099,37 +2488,23 @@ def report(s, cards, ru):
         notes += f' <a href="https://models.dev/">models.dev · {MODELS_DEV_DATE}</a>'
     lang = 'ru' if ru else 'en'
     digest = base64.b64encode(hashlib.sha256(POST_SCRIPT.encode()).digest()).decode('ascii')
+    year = str(s['year']) + (' / DEMO' if s['source'] == 'demo' else '')
     page = f'''<!doctype html><html lang="{lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'">
-<title>Vibe Wrapped {s['year']}</title><style>
-*{{box-sizing:border-box}}body{{margin:0 auto;padding:5vw;max-width:1220px;background:#14112d;color:#fff4d8;font:16px/1.5 system-ui}}
-header,small,footer{{color:#b9a5ff}}header{{font:bold 17px monospace}}h1{{font:900 clamp(34px,7vw,85px)/1 system-ui;margin:.6em 0;color:#c0ff58}}
-h2{{margin:2em 0 .65em}}article{{font-size:clamp(16px,1.8vw,21px);white-space:pre-wrap;overflow-wrap:anywhere;border-left:4px solid #ff81b7;padding-left:1em;margin:1em 0}}
-aside{{background:#211c40;border:1px solid #453972;border-radius:18px;padding:clamp(16px,3vw,32px);margin:24px 0}}
-#post-title{{font:bold 16px monospace;color:#c0ff58;text-transform:uppercase;letter-spacing:.06em}}
-#post-strip{{display:flex;gap:6px;flex-wrap:wrap;margin-top:16px}}#post-strip img{{width:calc(10% - 6px);max-width:90px;border-radius:6px}}
-@media(max-width:640px){{#post-strip img{{width:calc(20% - 5px)}}}}
-.actions{{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}}
-.actions>*{{font:600 16px system-ui;padding:.75em 1em;color:#fff4d8;background:#393063;border:0;border-radius:10px;cursor:pointer;text-decoration:none}}
-.actions>.primary{{color:#14112d;background:#c0ff58}}.actions>*:hover{{filter:brightness(1.15)}}.actions>*:focus-visible{{outline:3px solid #ff81b7}}
-section,nav{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,40%),1fr));gap:10px}}
-section div{{background:#282249;padding:16px;border-radius:12px;color:#cfc2ff;font-size:14px;overflow-wrap:anywhere}}
-strong{{display:block;font:700 clamp(17px,2vw,24px)/1.6 monospace;color:#fff4d8}}
-.heat{{display:grid;grid-template-columns:2em repeat(24,1fr);gap:3px;align-items:center;text-align:center;min-width:610px}}
-.heat i{{aspect-ratio:1.2;background:color-mix(in srgb,#c0ff58 var(--i),#2a224e);border-radius:3px}}
-.scroll{{overflow-x:auto}}.months{{display:flex;gap:8px;align-items:end;min-width:620px;text-align:center}}
-.months div{{flex:1}}.months i{{display:block;background:#9674ff;margin:6px 0}}
-nav{{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:20px}}img{{display:block;width:100%;height:auto;border-radius:16px;border:1px solid #453972}}
-table{{width:100%;margin-bottom:.5em;white-space:nowrap;border-collapse:collapse}}td,th{{text-align:left;padding:.6em;border-bottom:1px solid #453972}}th{{color:#c0ff58}}
-a{{color:#c0ff58}}footer{{margin-top:42px;font-size:14px}}</style>
-<header>{s['year']} {' / DEMO' if s['source']=='demo' else ''}</header><h1>{s['title']}</h1>
-{s['first']} — {s['last']}<!--post--><!--/post-->{breakdown}<br><br><section>{tiles}</section>
-<h2>{t('Messages by local hour', 'Сообщения по часам')}</h2><div class="scroll"><div class="heat">{heat}</div></div>
-<h2>{t('Messages by month', 'Сообщения по месяцам')}</h2><div class="scroll"><div class="months">{months}</div></div>
-<h2>{t('Choose a card to save', 'Нажми на карточку, чтобы сохранить PNG')}</h2><nav>{gallery}</nav>
-<footer>{notes}<p>{s['source']} · {t('Skipped records or files', 'Пропущено записей или файлов')}: {s['skipped_records_or_files']}</p>
-<a href="https://{REPO}#{'ru' if ru else 'english'}">{REPO}</a> · <a href="https://{CHANNEL}">{CHANNEL}</a></footer>
+<title>Vibe Wrapped {s['year']}</title><style>{REPORT_CSS}</style>
+<header><div class="row"><div class="brand"><svg viewBox="0 0 24 20" aria-hidden="true"><path fill-rule="evenodd"
+ d="M2 0H22V3H24V16H14V18H19V20H5V18H10V16H0V3H2ZM3 3V13H21V3ZM6 5H8V9H6ZM16 5H18V9H16ZM9 10H15V12H9Z"/></svg>Vibe Wrapped <span>{year}</span></div>
+<span id="counter"></span></div><nav id="progress" aria-label="{t('Story progress', 'Ход истории')}">{steps}</nav></header>
+<main>{stories}
+<div id="post" tabindex="-1"><!--post--><!--/post--></div></main>
+{credits}
+<details><summary>{t('Data and methodology', 'Данные и методика')}</summary>
+<p>{notes}</p>{coverage}
+<p>{s['source']} · {t('Skipped records or files', 'Пропущено записей или файлов')} · {s['skipped_records_or_files']}</p>
+</details>
+<footer><a href="https://{REPO}#{'ru' if ru else 'english'}">{REPO}</a>
+<a href="https://{CHANNEL}">{CHANNEL}</a><a href="#wrapped">{t('Back to top', 'В начало')} ↑</a></footer>
 <script>{POST_SCRIPT}</script></html>'''
     return fill_post(page, roast(s, ru))
 

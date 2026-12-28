@@ -79,7 +79,9 @@ https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/main/wrapped.py
 Дай ссылки на HTML-отчёт и все PNG-карточки, расскажи, что тебя больше всего удивило, и покажи прожарку.
 ```
 
-Вверху HTML-отчёта есть готовый пост. Проверь текст и карточки, затем нажми **«Поделиться постом»** и выбери приложение. Некоторые приложения теряют подпись к альбому, поэтому рядом есть **«Скопировать текст»**. Если браузер не умеет отправлять файлы, скачай ZIP с пронумерованными PNG и подписью в `post.txt`. Каждую карточку по-прежнему можно сохранить отдельно в галерее.
+Прокручивай отчёт вниз или листай истории стрелками ← →. На полосе прогресса сверху можно перейти к любой карточке. Нажми на карточку, чтобы сохранить PNG. Подробные цифры и графики раскрываются под соответствующей историей.
+
+В конце тебя ждёт прожарка и готовый пост. Проверь текст и карточки, затем нажми **«Поделиться постом»** и выбери приложение. Некоторые приложения теряют подпись к альбому, поэтому рядом есть **«Скопировать текст»**. Если браузер не умеет отправлять файлы, скачай ZIP с пронумерованными PNG и подписью в `post.txt`.
 
 ## Откуда взялись мои цифры
 
@@ -118,11 +120,11 @@ Maintainers can download the public catalog to a JSON file and run `python3 -m s
 
 For a fully offline run without an agent, save [the script](https://raw.githubusercontent.com/Lancetnik/vibe-wrapped/main/wrapped.py) in a private writable folder. Run `python3 -I -S wrapped_en.py` for English or `python3 -I -S wrapped_ru.py` for Russian, saving the file under the corresponding name. Each run creates a new `vibe-wrapped-2026-*` folder:
 
-- **`index.html`** — self-contained report, ready-to-share post, charts and embedded gallery. A standalone run uses a local one-liner. To add your own roast, run `python3 -I -S wrapped_en.py post REPORT_FOLDER < roast.txt` with a UTF-8 text file. This updates only the HTML, without scanning history again.
+- **`index.html`** — self-contained report. Scroll down or use ← → to follow the story. Jump to any card using the progress bar. Expand the details under each card for charts and exact figures. A standalone run uses a local one-liner. To add your own roast, run `python3 -I -S wrapped_en.py post REPORT_FOLDER < roast.txt` with a UTF-8 text file. This updates only the HTML, without scanning history again.
 - **1080 × 1350 PNGs** — pick the cards you want to share. Only the optional closing card (`credits.png`) carries the project and channel links.
 - **`summary.json`** — aggregates only. No raw messages, answers, commands, folder names, paths, thread IDs or arbitrary model names. Never attach real logs to bug reports.
 
-Review the preview, then choose **Share post** to open the system share sheet. It receives up to ten PNGs and a caption ending with the repository URL. The closing card stays in the gallery. If all eleven stats cards exist, the post omits context compactions. Some apps drop captions, so you can also copy the text or download the ZIP with numbered PNGs and `post.txt`. The report works offline and publishes nothing automatically.
+At the end of the story, review your roast and cards, then choose **Share post** to open the system share sheet. It receives up to ten PNGs and a caption ending with the repository URL. The optional closing card stays below the post. If all eleven stats cards exist, the post omits context compactions. Some apps drop captions, so you can also copy the text or download the ZIP with numbered PNGs and `post.txt`. The report works offline and publishes nothing automatically.
 
 The [English sample cards](examples/) use synthetic data. Run `python3 -m unittest -v` to test with synthetic histories.
 
