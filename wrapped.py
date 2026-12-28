@@ -196,6 +196,8 @@ class Activity:
         self.costs = Counter()
         self.responses = set()
         self.rollouts = set()
+        self.thread_tokens = {}
+        self.token_threads = set()
         self.native = False
         self.sources = {}
         self.unavailable = []
@@ -288,19 +290,23 @@ class Activity:
         rid = payload.get('response_id')
         usage = payload.get('usage')
         if not isinstance(rid, str) or not rid or rid in self.responses or not isinstance(usage, dict):
-            return
+            return False
         counts = {k: usage.get(k, 0) for k in ('input_tokens', 'cached_input_tokens',
                                                 'output_tokens', 'reasoning_output_tokens')}
         if not all(type(v) is int and 0 <= v < 10**12 for v in counts.values()):
-            return
+            return False
         if (counts['cached_input_tokens'] > counts['input_tokens'] or
                 counts['reasoning_output_tokens'] > counts['output_tokens'] or not any(counts.values())):
-            return
+            return False
         self.responses.add(rid)
         self.usage.update(counts)
         model = model if isinstance(model, str) and model in MODELS else 'other'
         self.models[model] += 1
         self.price(model, counts, writes=writes)
+        return True
+
+    def total_tokens(self):
+        return self.usage['input_tokens'] + self.usage['output_tokens'] + self.usage['unsplit_tokens']
 
     def price(self, model, counts, times=1, writes=(0, 0)):
         inputs, outputs = counts['input_tokens'], counts['output_tokens']
@@ -315,7 +321,7 @@ class Activity:
         return {'standard_usd': round(sum(self.costs.values()), 8), 'rate_date': RATE_DATE,
                 'claude_rate_date': CLAUDE_RATE_DATE,
                 'priced_tokens': self.priced_tokens,
-                'unpriced_tokens': self.usage['input_tokens'] + self.usage['output_tokens'] - self.priced_tokens,
+                'unpriced_tokens': self.total_tokens() - self.priced_tokens,
                 'usd_by_model': {k: round(v, 8) for k, v in self.costs.items()}}
 
     def summary(self):
@@ -389,15 +395,29 @@ def sqlite_activity(home, year):
     state, history = latest(home, 'state_'), latest(home, 'thread_history_')
     if not state or not history:
         return activity
+    start, end = [int(datetime(y, 1, 1).timestamp()) * 1000 for y in (year, year + 1)]
+    undated_tokens = {}
     with closing(sqlite3.connect(state.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         fields = {r[1] for r in db.execute('PRAGMA table_info(threads)')}
-        cwd, origin = (name if name in fields else 'NULL' for name in ('cwd', 'git_origin_url'))
+        cols = [name if name in fields else 'NULL'
+                for name in ('cwd', 'git_origin_url', 'tokens_used', 'created_at', 'created_at_ms')]
         threads = {}
-        for tid, source, folder, url in db.execute(f'SELECT id, source, {cwd}, {origin} FROM threads'):
-            threads[tid] = role(source), folder
+        for tid, source, folder, url, tok, created_s, created_ms in db.execute(
+                f"SELECT id, source, {', '.join(cols)} FROM threads"):
+            kind = role(source)
+            threads[tid] = kind, folder
             activity.add_origin(folder, url)
-    start, end = [int(datetime(y, 1, 1).timestamp()) * 1000 for y in (year, year + 1)]
+            if not kind or type(tok) is not int or not (0 < tok < 10**13):
+                continue
+            if isinstance(created_ms, (int, float)):
+                if start <= created_ms < end:
+                    activity.thread_tokens[tid] = tok
+            elif isinstance(created_s, (int, float)):
+                if start // 1000 <= created_s < end // 1000:
+                    activity.thread_tokens[tid] = tok
+            else:
+                undated_tokens[tid] = tok
     with closing(sqlite3.connect(history.as_uri() + '?mode=ro', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         columns = {r[1] for r in db.execute('PRAGMA table_info(thread_items)')}
@@ -414,6 +434,8 @@ def sqlite_activity(home, year):
             kind, cwd = threads.get(tid, (None, None))
             if not kind:
                 continue
+            if tid in undated_tokens:
+                activity.thread_tokens[tid] = undated_tokens[tid]
             if kind == 'subagent':
                 activity.subs.add(tid)
             if typ == 'userMessage' and kind == 'main':
@@ -524,8 +546,8 @@ def read_rollout(path, activity):
             ordinal = event.get('ordinal')
             if when.year != activity.year or (born and when < born) or (ordinal is not None and ordinal < cutoff):
                 continue
-            if typ == 'token_usage_record':
-                activity.token_record(data, data.get('model') or model)
+            if typ == 'token_usage_record' and activity.token_record(data, data.get('model') or model):
+                activity.token_threads.add(thread)
             if activity.native:
                 continue
             if kind == 'subagent':
@@ -573,6 +595,9 @@ def collect(home, year):
                     read_rollout(path, activity)
                 except OSError:
                     activity.skipped += 1
+    for tid, tok in activity.thread_tokens.items():
+        if tid not in activity.token_threads:
+            activity.usage['unsplit_tokens'] += tok
     return activity, 'sqlite' if activity.native else 'jsonl'
 
 
@@ -948,7 +973,7 @@ def collect_all(home, year, *, user_home=None):
         native.update(part.sessions)
         result.merge(name, part)
         sources[name] = {'messages': sum(part.days.values()), 'chats': len(part.sessions), **part.project_counts(),
-                         'tokens': part.usage['input_tokens'] + part.usage['output_tokens'] or None,
+                         'tokens': part.total_tokens() or None,
                          'api_equivalent': part.estimate(), 'checked_messages': part.checked,
                          'first': str(min(part.days)), 'last': str(max(part.days))}
     result.sources = sources
@@ -1274,10 +1299,13 @@ def source_card(s, ru):
 
 def token_card(s, ru):
     u = s['tokens']
-    total = u['input_tokens'] + u['output_tokens']
-    cache = u['cached_input_tokens'] / u['input_tokens'] if u['input_tokens'] else None
-    rows = [('ВХОД' if ru else 'INPUT', u['input_tokens']), ('ВЫХОД' if ru else 'OUTPUT', u['output_tokens']),
-            ('ВХОД ИЗ КЕША' if ru else 'CACHED INPUT', f'{cache:.1%}' if cache is not None else None)]
+    inp, out, cached, unsplit = (u.get(k, 0) for k in ('input_tokens', 'output_tokens', 'cached_input_tokens',
+                                                       'unsplit_tokens'))
+    total = inp + out + unsplit
+    cache = cached / inp if inp else None
+    rows = ([('ВХОД' if ru else 'INPUT', inp), ('ВЫХОД' if ru else 'OUTPUT', out),
+             ('ВХОД ИЗ КЕША' if ru else 'CACHED INPUT', f'{cache:.1%}' if cache is not None else None)]
+            if (inp or out) else [('БЕЗ РАЗБИВКИ' if ru else 'TOTAL ONLY', unsplit)])
     estimate = s['api_equivalent']
     if not estimate:
         return metric_card(s, total, 'УЧТЕНО ТОКЕНОВ' if ru else 'RECORDED TOKENS', rows, LILAC, cache)
@@ -1455,11 +1483,15 @@ def report(s, cards, ru):
                         (t('Subagent operations', 'Операций субагентов'), s['tool_calls'].get('subagent'))])
     if s['tokens']:
         u = s['tokens']
-        metrics.extend([(t('Input tokens', 'Входных токенов'), u['input_tokens']),
-                        (t('Of which cached', 'Из них в кеше'), u['cached_input_tokens']),
-                        (t('Output tokens', 'Выходных токенов'), u['output_tokens']),
-                        (t('Of which reasoning', 'Из них на рассуждения'), u['reasoning_output_tokens'])])
-        metrics.extend((t('Responses: ', 'Ответов: ')+k, v) for k, v in s['model_responses'].items())
+        if u.get('input_tokens') or u.get('output_tokens'):
+            metrics.extend([(t('Input tokens', 'Входных токенов'), u.get('input_tokens', 0)),
+                            (t('Of which cached', 'Из них в кеше'), u.get('cached_input_tokens', 0)),
+                            (t('Output tokens', 'Выходных токенов'), u.get('output_tokens', 0)),
+                            (t('Of which reasoning', 'Из них на рассуждения'), u.get('reasoning_output_tokens', 0))])
+        if u.get('unsplit_tokens'):
+            metrics.append((t('Tokens without breakdown', 'Токенов без разбивки'), u['unsplit_tokens']))
+        if s['model_responses']:
+            metrics.extend((t('Responses: ', 'Ответов: ')+k, v) for k, v in s['model_responses'].items())
     estimate = s['api_equivalent']
     if estimate:
         metrics.append((t('API equivalent, Standard', 'Эквивалент по API, Standard'), usd(estimate['standard_usd'])))
